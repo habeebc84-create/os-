@@ -4,6 +4,13 @@ Interactive simulator for classic CPU scheduling algorithms on multiple cores â€
 
 [Live simulator](https://multi-core-cpu-scheduling-simulator.vercel.app/)
 
+## Download the Windows app
+
+[Download the Windows x64 app ZIP](https://github.com/habeebc84-create/os-/releases/latest/download/cpu-simulator-windows-x64.zip). Extract all files on Windows 10 or 11.
+
+- For the local dashboard, open **Start Simulator.cmd**, keep the window open, and visit [http://127.0.0.1:8080/](http://127.0.0.1:8080/).
+- To connect to the hosted simulator, open **Connect Hosted Simulator.cmd** and select **Connect Windows Agent** on the hosted site.
+
 ## Run locally
 
 From the repository root:
@@ -38,6 +45,6 @@ Both repo-root and subfolder deployments are supported cleanly:
 
 ## Hardware monitor & Windows C11 project
 
-Scheduling and Performance Analytics run directly in the browser. To view actual Windows CPU, RAM, and processes or launch approved Windows apps, download the C11 project ZIP from the hosted dashboard. On Windows, extract it, run `build.bat` with MinGW-w64, and start `simulator.exe --allow-hosted`. Choose **Connect Windows Agent** in either monitor and allow local network access if prompted.
+Scheduling and Performance Analytics run directly in the browser. To build the Windows agent yourself, download the C11 source ZIP from the hosted dashboard. On Windows, extract it, run `build.bat` with MinGW-w64, and start `simulator.exe --allow-hosted`. Choose **Connect Windows Agent** in either monitor and allow local network access if prompted.
 
 For the same-origin dashboard, run `simulator.exe` and open [the local dashboard](http://127.0.0.1:8080/). See the [Windows project instructions](multi-core-cpu-scheduling-simulator/public/windows-c-project/README.md) for setup and launcher details.
