@@ -115,6 +115,6 @@ int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *c
 int run_compare_all(const ProcessInput *inputs, int num_procs, int num_cores, int quantum, int priority_preemptive, CompareResult *out);
 
 /* Built-in terminal test harness (--test) */
-void run_builtin_cli_test(void);
+int run_builtin_cli_test(void);
 
 #endif /* SCHEDULER_H */

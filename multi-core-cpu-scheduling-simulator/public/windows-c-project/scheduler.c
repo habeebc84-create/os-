@@ -615,7 +615,7 @@ int run_compare_all(const ProcessInput *inputs, int num_procs, int num_cores, in
 }
 
 /* Built-in CLI verification test: simulator.exe --test */
-void run_builtin_cli_test(void) {
+int run_builtin_cli_test(void) {
     ProcessInput sample[5] = {
         { "P1", 0, 8, 3 },
         { "P2", 1, 4, 1 },
@@ -632,13 +632,13 @@ void run_builtin_cli_test(void) {
     CompareResult *cmp = (CompareResult *)calloc(1, sizeof(CompareResult));
     if (!cmp) {
         fprintf(stderr, "Out of memory.\n");
-        return;
+        return EXIT_FAILURE;
     }
 
     if (run_compare_all(sample, 5, 2, 3, 1, cmp) != 0) {
         fprintf(stderr, "Simulation failed.\n");
         free(cmp);
-        return;
+        return EXIT_FAILURE;
     }
 
     for (int a = 0; a < cmp->count; a++) {
@@ -685,4 +685,5 @@ void run_builtin_cli_test(void) {
     }
     printf("\nAll 5 multi-core algorithms verified successfully.\n");
     free(cmp);
+    return EXIT_SUCCESS;
 }

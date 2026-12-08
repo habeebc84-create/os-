@@ -994,8 +994,7 @@ cleanup:
 int main(int argc, char **argv) {
     /* Built-in CLI verification mode: simulator.exe --test */
     if (argc >= 2 && strcmp(argv[1], "--test") == 0) {
-        run_builtin_cli_test();
-        return 0;
+        return run_builtin_cli_test();
     }
 
     if (argc == 2 && strcmp(argv[1], "--allow-hosted") == 0) {
