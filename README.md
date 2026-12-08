@@ -6,7 +6,7 @@ Interactive simulator for classic CPU scheduling algorithms on multiple cores â€
 
 ## Download the Windows app
 
-[Download the Windows x64 app ZIP](https://github.com/habeebc84-create/os-/releases/latest/download/cpu-simulator-windows-x64.zip). Extract all files on Windows 10 or 11.
+[Download the Windows x64 app ZIP](https://github.com/habeebc84-create/os-/raw/refs/heads/main/multi-core-cpu-scheduling-simulator/public/windows-c-project/cpu-simulator-windows-x64.zip). Extract all files on Windows 10 or 11.
 
 - For the local dashboard, open **Start Simulator.cmd**, keep the window open, and visit [http://127.0.0.1:8080/](http://127.0.0.1:8080/).
 - To connect to the hosted simulator, open **Connect Hosted Simulator.cmd** and select **Connect Windows Agent** on the hosted site.

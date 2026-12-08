@@ -96,7 +96,7 @@ const PREVIEW_HARDWARE: HardwareInfo = {
 };
 
 const WINDOWS_SOURCE_URL = '/windows-c-project/source.zip';
-const WINDOWS_APP_URL = 'https://github.com/habeebc84-create/os-/releases/latest/download/cpu-simulator-windows-x64.zip';
+const WINDOWS_APP_URL = '/windows-c-project/cpu-simulator-windows-x64.zip';
 const PREVIEW_CPU = 24.5;
 const PREVIEW_RAM = 56.2;
 const PREVIEW_CPU_SERIES = Array.from({ length: 60 }, (_, i) =>
@@ -1632,7 +1632,7 @@ export default function App() {
               {!backendConnected && (
                 <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs font-semibold text-info">
                   <a href={WINDOWS_SOURCE_URL} download="windows-c11-project.zip" className="inline-flex items-center min-h-6 hover:underline">Download C11 source ZIP</a>
-                  <a href={WINDOWS_APP_URL} className="inline-flex items-center min-h-6 hover:underline">Download Windows x64 app</a>
+                  <a href={WINDOWS_APP_URL} download="cpu-simulator-windows-x64.zip" className="inline-flex items-center min-h-6 hover:underline">Download Windows x64 app</a>
                   <a href={LOCAL_DASHBOARD_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-6 hover:underline">Open local dashboard</a>
                 </div>
               )}
