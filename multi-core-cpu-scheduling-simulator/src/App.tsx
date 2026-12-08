@@ -1094,6 +1094,11 @@ export default function App() {
               <h1 className="sr-only">{navItems[activeTabIndex]?.label} · Multi-Core CPU Scheduling Simulator</h1>
             )}
             <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap">
+              <a href={WINDOWS_APP_URL} download="cpu-simulator-windows-x64.zip"
+                className="min-h-9 px-3 rounded-full bg-[var(--primary-action)] text-on-brand text-xs font-semibold inline-flex items-center gap-2">
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Download Windows app (64-bit ZIP)
+              </a>
               <button type="button" onClick={toggleTheme}
                 aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
                 className="h-9 px-3 rounded-full bg-neutral-ui/8 hover:bg-neutral-ui/16 border border-neutral-ui/16 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer">
@@ -1632,7 +1637,6 @@ export default function App() {
               {!backendConnected && (
                 <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs font-semibold text-info">
                   <a href={WINDOWS_SOURCE_URL} download="windows-c11-project.zip" className="inline-flex items-center min-h-6 hover:underline">Download C11 source ZIP</a>
-                  <a href={WINDOWS_APP_URL} download="cpu-simulator-windows-x64.zip" className="inline-flex items-center min-h-6 hover:underline">Download Windows x64 app</a>
                   <a href={LOCAL_DASHBOARD_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center min-h-6 hover:underline">Open local dashboard</a>
                 </div>
               )}
@@ -2203,7 +2207,7 @@ export default function App() {
               <a href={WINDOWS_SOURCE_URL} download="windows-c11-project.zip"
                 className="inline-flex items-center gap-1.5 rounded-full bg-[var(--primary-action)] text-on-brand px-3 py-2 text-xs font-semibold">
                 <Download className="w-3.5 h-3.5" />
-                Download all 8 files (ZIP)
+                Download C11 source ZIP
               </a>
             </div>
             <div className="flex-1 grid grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[240px_minmax(0,1fr)] min-h-0">
