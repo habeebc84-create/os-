@@ -102,7 +102,11 @@ export async function requestAgent<T>(path: string, options: RequestInit = {}, t
   }
 
   return fetchWithTimeout(new URL(path, backendUrl).href, request, timeout, async (response) => {
-    const data = await response.json();
+    const data = await response.json().catch((error) => {
+      if (error?.name !== 'SyntaxError') throw error;
+      if (response.ok) throw new Error('The local address did not return a Windows agent response.');
+      return null;
+    });
     if (!response.ok) {
       throw new Error(data?.message || data?.error || `Windows agent request failed (HTTP ${response.status}).`);
     }

@@ -23,7 +23,7 @@ A complete Operating Systems project written in pure **C11** for Windows (MinGW 
    ```
    Or compile manually:
    ```cmd
-   gcc -std=c11 -O2 server.c scheduler.c monitor.c -o simulator.exe -lws2_32 -lpsapi -ladvapi32
+   gcc -std=c11 -O2 server.c scheduler.c monitor.c -o simulator.exe -lws2_32 -lpsapi -ladvapi32 -lshell32
    ```
 2. Verify all 5 scheduling algorithms in the terminal (without browser):
    ```cmd
@@ -31,9 +31,9 @@ A complete Operating Systems project written in pure **C11** for Windows (MinGW 
    ```
 3. Start the HTTP server:
    ```cmd
-   simulator.exe
+   simulator.exe --open
    ```
-4. Open **http://127.0.0.1:8080** in any modern browser.
+4. The launcher opens **http://127.0.0.1:8080/** in your browser. Keep `dashboard.html` beside `simulator.exe`.
 
 ## Connect the Hosted Simulator
 
@@ -42,7 +42,7 @@ In PowerShell, open the extracted folder and run `.\build.bat --allow-hosted` to
 1. Stop any running local-only instance with **Ctrl+C**. From the same project folder, start the agent with hosted access enabled:
 
    ```cmd
-   simulator.exe --allow-hosted
+   simulator.exe --allow-hosted --open
    ```
 
 2. Open the [hosted simulator](https://multi-core-cpu-scheduling-simulator.vercel.app/), select **Connect Windows Agent**, and grant the browser's local network permission if prompted.

@@ -8,7 +8,7 @@
     "preview": "npm --prefix multi-core-cpu-scheduling-simulator run preview",
     "lint": "npm --prefix multi-core-cpu-scheduling-simulator run lint",
     "typecheck": "npm --prefix multi-core-cpu-scheduling-simulator run typecheck",
-    "install:app": "npm --prefix multi-core-cpu-scheduling-simulator install",
-    "postinstall": "npm --prefix multi-core-cpu-scheduling-simulator install"
+    "install:app": "npm --prefix multi-core-cpu-scheduling-simulator ci --include=dev",
+    "postinstall": "npm run install:app"
   }
 }

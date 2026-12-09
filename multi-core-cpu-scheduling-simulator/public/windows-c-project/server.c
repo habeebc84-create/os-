@@ -8,6 +8,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <shellapi.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,13 +17,21 @@
 #include <stdarg.h>
 #include <ctype.h>
 #include <errno.h>
+#include <wchar.h>
 
 #include "scheduler.h"
 #include "monitor.h"
 
+#ifndef SERVER_PORT
 #define SERVER_PORT     8080
+#endif
+#define STRINGIFY_PORT_VALUE(port) #port
+#define STRINGIFY_PORT(port) STRINGIFY_PORT_VALUE(port)
+#define LOOPBACK_HOST   "127.0.0.1:" STRINGIFY_PORT(SERVER_PORT)
+#define LOCALHOST_HOST  "localhost:" STRINGIFY_PORT(SERVER_PORT)
 #define MAX_REQ_SIZE    (256 * 1024)
 
+static const char dashboard_url[] = "http://" LOOPBACK_HOST "/";
 static const char hosted_origin[] = "https://multi-core-cpu-scheduling-simulator.vercel.app";
 static int allow_hosted = 0;
 
@@ -365,6 +374,7 @@ static const char *status_text(int code) {
         case 405: return "Method Not Allowed";
         case 413: return "Payload Too Large";
         case 415: return "Unsupported Media Type";
+        case 503: return "Service Unavailable";
         default:  return "Internal Server Error";
     }
 }
@@ -373,8 +383,8 @@ static const char *resolve_allowed_origin(const char *origin) {
     if (!origin) return NULL;
     if (allow_hosted && strcmp(origin, hosted_origin) == 0) return hosted_origin;
     static const char *const allowed[] = {
-        "http://localhost:8080",
-        "http://127.0.0.1:8080",
+        "http://" LOCALHOST_HOST,
+        "http://" LOOPBACK_HOST,
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:5173",
@@ -448,10 +458,23 @@ static void send_json_error(SOCKET sock, int code, const char *msg) {
 }
 
 /* ======================== Route Handlers ======================== */
+static FILE *open_dashboard_file(void) {
+    wchar_t path[32768];
+    static const wchar_t filename[] = L"dashboard.html";
+    DWORD length = GetModuleFileNameW(NULL, path, sizeof(path) / sizeof(path[0]));
+    if (!length || length >= sizeof(path) / sizeof(path[0])) return NULL;
+    wchar_t *name = wcsrchr(path, L'\\');
+    if (!name || (size_t)(name + 1 - path) + sizeof(filename) / sizeof(filename[0]) > sizeof(path) / sizeof(path[0])) {
+        return NULL;
+    }
+    memcpy(name + 1, filename, sizeof(filename));
+    return _wfopen(path, L"rb");
+}
+
 static void handle_dashboard(SOCKET sock) {
-    FILE *f = fopen("dashboard.html", "rb");
+    FILE *f = open_dashboard_file();
     if (!f) {
-        send_json_error(sock, 404, "dashboard.html not found in server working directory.");
+        send_json_error(sock, 404, "Extract all files and keep dashboard.html next to simulator.exe.");
         return;
     }
     fseek(f, 0, SEEK_END);
@@ -470,7 +493,8 @@ static void handle_dashboard(SOCKET sock) {
     }
     size_t read_n = fread(buf, 1, (size_t)sz, f);
     fclose(f);
-    send_response(sock, 200, "text/html; charset=utf-8", NULL, buf, read_n);
+    if (read_n == (size_t)sz) send_response(sock, 200, "text/html; charset=utf-8", NULL, buf, read_n);
+    else send_json_error(sock, 500, "Failed to read dashboard.html.");
     free(buf);
 }
 
@@ -603,7 +627,10 @@ static void handle_hardware(SOCKET sock) {
 
 static void handle_live(SOCKET sock) {
     LiveMetrics m;
-    monitor_get_live_metrics(&m);
+    if (!monitor_get_live_metrics(&m)) {
+        send_json_error(sock, 503, "Windows CPU or memory readings are temporarily unavailable.");
+        return;
+    }
 
     StrBuf sb;
     sb_init(&sb, 256);
@@ -620,7 +647,11 @@ static void handle_processes(SOCKET sock) {
         send_json_error(sock, 500, "Out of memory.");
         return;
     }
-    monitor_get_processes(plist);
+    if (!monitor_get_processes(plist)) {
+        free(plist);
+        send_json_error(sock, 503, "Windows process information is temporarily unavailable.");
+        return;
+    }
 
     StrBuf sb;
     sb_init(&sb, 32768);
@@ -629,7 +660,8 @@ static void handle_processes(SOCKET sock) {
         if (i > 0) sb_append(&sb, ",");
         sb_appendf(&sb, "{\"pid\":%lu,\"name\":", plist->list[i].pid);
         sb_append_json_str(&sb, plist->list[i].name);
-        sb_appendf(&sb, ",\"memoryMB\":%.2f}", plist->list[i].memory_mb);
+        if (plist->list[i].memory_available) sb_appendf(&sb, ",\"memoryMB\":%.2f}", plist->list[i].memory_mb);
+        else sb_append(&sb, ",\"memoryMB\":null}");
     }
     sb_append(&sb, "]}");
 
@@ -878,7 +910,7 @@ static int parse_request_headers(char *request, char *header_end, RequestHeaders
 }
 
 static int is_loopback_host(const char *host) {
-    return host && (_stricmp(host, "localhost:8080") == 0 || strcmp(host, "127.0.0.1:8080") == 0);
+    return host && (_stricmp(host, LOCALHOST_HOST) == 0 || strcmp(host, LOOPBACK_HOST) == 0);
 }
 
 static int is_json_content_type(const char *content_type) {
@@ -954,7 +986,7 @@ static DWORD WINAPI client_thread_proc(LPVOID param) {
 
     if (strcmp(method, "OPTIONS") == 0) {
         /* Compatibility with browsers that send a private-network preflight. */
-        const char *private_network = tl_allowed_origin == hosted_origin && headers.private_network &&
+        const char *private_network = tl_allowed_origin && headers.private_network &&
                                       _stricmp(headers.private_network, "true") == 0
             ? "Access-Control-Allow-Private-Network: true\r\nVary: Access-Control-Request-Private-Network\r\n" : NULL;
         send_response(sock, 204, "text/plain", private_network, NULL, 0);
@@ -997,12 +1029,22 @@ int main(int argc, char **argv) {
         return run_builtin_cli_test();
     }
 
-    if (argc == 2 && strcmp(argv[1], "--allow-hosted") == 0) {
-        allow_hosted = 1;
-    } else if (argc != 1) {
-        fprintf(stderr, "Usage: simulator.exe [--test | --allow-hosted]\n");
+    int open_browser = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--allow-hosted") == 0) allow_hosted = 1;
+        else if (strcmp(argv[i], "--open") == 0) open_browser = 1;
+        else {
+            fprintf(stderr, "Usage: simulator.exe [--test | [--allow-hosted] [--open]]\n");
+            return 1;
+        }
+    }
+
+    FILE *dashboard = open_dashboard_file();
+    if (!dashboard) {
+        fprintf(stderr, "Extract all files and keep dashboard.html next to simulator.exe.\n");
         return 1;
     }
+    fclose(dashboard);
 
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -1020,8 +1062,13 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    BOOL reuse = TRUE;
-    setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&reuse, sizeof(reuse));
+    BOOL exclusive = TRUE;
+    if (setsockopt(listen_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&exclusive, sizeof(exclusive)) == SOCKET_ERROR) {
+        fprintf(stderr, "Could not reserve the local simulator socket (Winsock error %d).\n", WSAGetLastError());
+        closesocket(listen_sock);
+        WSACleanup();
+        return 1;
+    }
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -1030,7 +1077,8 @@ int main(int argc, char **argv) {
     addr.sin_port        = htons(SERVER_PORT);
 
     if (bind(listen_sock, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        fprintf(stderr, "bind() failed on port %d (is another instance running?).\n", SERVER_PORT);
+        fprintf(stderr, "Could not start the agent on port %d (Winsock error %d). Close any running simulator window or other app using the port, then try again.\n",
+                SERVER_PORT, WSAGetLastError());
         closesocket(listen_sock);
         WSACleanup();
         return 1;
@@ -1051,12 +1099,19 @@ int main(int argc, char **argv) {
     printf(" CPU Model         : %s\n", hw.cpu_model);
     printf(" Physical Cores    : %d\n", hw.physical_cores);
     printf(" Logical Processors: %d\n", hw.logical_processors);
-    printf(" Dashboard URL     : http://127.0.0.1:%d/\n", SERVER_PORT);
+    printf(" Dashboard URL     : %s\n", dashboard_url);
     printf(" Hosted access     : %s\n", allow_hosted ? hosted_origin : "Disabled (start with --allow-hosted to enable)");
     printf(" Built-in Test     : simulator.exe --test\n");
     printf(" Press Ctrl+C to stop the server.\n");
     printf("==================================================================\n");
     fflush(stdout);
+
+    if (open_browser) {
+        const char *url = allow_hosted ? hosted_origin : dashboard_url;
+        if ((INT_PTR)ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL) <= 32) {
+            fprintf(stderr, "Open %s in your browser.\n", url);
+        }
+    }
 
     for (;;) {
         SOCKET client_sock = accept(listen_sock, NULL, NULL);

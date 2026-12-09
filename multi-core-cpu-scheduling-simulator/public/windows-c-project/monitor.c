@@ -220,14 +220,15 @@ void monitor_get_hardware(HardwareInfo *info) {
 }
 
 /* Compute live total CPU % (GetSystemTimes delta) and RAM % (GlobalMemoryStatusEx) */
-void monitor_get_live_metrics(LiveMetrics *metrics) {
+int monitor_get_live_metrics(LiveMetrics *metrics) {
     memset(metrics, 0, sizeof(LiveMetrics));
     metrics->timestamp_ms = (unsigned long long)GetTickCount64();
 
     /* 1. Live CPU % between two GetSystemTimes samples */
     EnterCriticalSection(&g_cpu_lock);
     FILETIME idle, kernel, user;
-    if (GetSystemTimes(&idle, &kernel, &user)) {
+    int cpu_available = GetSystemTimes(&idle, &kernel, &user);
+    if (cpu_available) {
         ULARGE_INTEGER cur_idle   = filetime_to_ularge(idle);
         ULARGE_INTEGER cur_kernel = filetime_to_ularge(kernel);
         ULARGE_INTEGER cur_user   = filetime_to_ularge(user);
@@ -259,64 +260,65 @@ void monitor_get_live_metrics(LiveMetrics *metrics) {
     /* 2. Live Physical Memory via GlobalMemoryStatusEx */
     MEMORYSTATUSEX mem;
     mem.dwLength = sizeof(mem);
-    if (GlobalMemoryStatusEx(&mem)) {
-        double total_mb = (double)mem.ullTotalPhys / (1024.0 * 1024.0);
-        double avail_mb = (double)mem.ullAvailPhys / (1024.0 * 1024.0);
-        double used_mb  = total_mb - avail_mb;
-        if (used_mb < 0.0) used_mb = 0.0;
-        metrics->ram_total_mb = total_mb;
-        metrics->ram_used_mb  = used_mb;
-        metrics->ram_percent  = (total_mb > 0.0) ? ((used_mb / total_mb) * 100.0) : (double)mem.dwMemoryLoad;
-    }
+    if (!cpu_available || !GlobalMemoryStatusEx(&mem) || !mem.ullTotalPhys) return 0;
+    double total_mb = (double)mem.ullTotalPhys / (1024.0 * 1024.0);
+    double avail_mb = (double)mem.ullAvailPhys / (1024.0 * 1024.0);
+    double used_mb  = total_mb - avail_mb;
+    if (used_mb < 0.0) used_mb = 0.0;
+    metrics->ram_total_mb = total_mb;
+    metrics->ram_used_mb  = used_mb;
+    metrics->ram_percent  = (used_mb / total_mb) * 100.0;
+    return 1;
 }
 
 static int compare_proc_mem_desc(const void *a, const void *b) {
     const OSProcessInfo *pa = (const OSProcessInfo *)a;
     const OSProcessInfo *pb = (const OSProcessInfo *)b;
+    if (pa->memory_available != pb->memory_available) return pb->memory_available - pa->memory_available;
     if (pb->memory_mb > pa->memory_mb) return 1;
     if (pb->memory_mb < pa->memory_mb) return -1;
     return (pa->pid > pb->pid) - (pa->pid < pb->pid);
 }
 
 /* Enumerate running Windows processes and working-set RAM usage */
-void monitor_get_processes(OSProcessList *plist) {
+int monitor_get_processes(OSProcessList *plist) {
     memset(plist, 0, sizeof(OSProcessList));
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
+    if (snap == INVALID_HANDLE_VALUE) return 0;
 
-    PROCESSENTRY32 pe;
+    PROCESSENTRY32W pe;
     pe.dwSize = sizeof(pe);
-    if (Process32First(snap, &pe)) {
-        do {
-            if (plist->count >= MAX_OS_PROCESSES) break;
-            OSProcessInfo *item = &plist->list[plist->count++];
-            item->pid = (unsigned long)pe.th32ProcessID;
-            snprintf(item->name, sizeof(item->name), "%s", pe.szExeFile);
-            item->memory_mb = 0.0;
-
-            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
-                                       FALSE, pe.th32ProcessID);
-            if (!hProc) {
-                hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-                                    FALSE, pe.th32ProcessID);
-            }
-            if (hProc) {
-                PROCESS_MEMORY_COUNTERS pmc;
-                memset(&pmc, 0, sizeof(pmc));
-                pmc.cb = sizeof(pmc);
-                if (GetProcessMemoryInfo(hProc, &pmc, sizeof(pmc))) {
-                    item->memory_mb = (double)pmc.WorkingSetSize / (1024.0 * 1024.0);
-                }
-                CloseHandle(hProc);
-            }
-        } while (Process32Next(snap, &pe));
+    if (!Process32FirstW(snap, &pe)) {
+        CloseHandle(snap);
+        return 0;
     }
+    do {
+        if (plist->count >= MAX_OS_PROCESSES) break;
+        OSProcessInfo *item = &plist->list[plist->count++];
+        item->pid = (unsigned long)pe.th32ProcessID;
+        if (!WideCharToMultiByte(CP_UTF8, 0, pe.szExeFile, -1,
+                                 item->name, (int)sizeof(item->name), NULL, NULL)) {
+            strcpy(item->name, "Name unavailable");
+        }
+
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (process) {
+            PROCESS_MEMORY_COUNTERS pmc = {0};
+            pmc.cb = sizeof(pmc);
+            if (GetProcessMemoryInfo(process, &pmc, sizeof(pmc))) {
+                item->memory_available = 1;
+                item->memory_mb = (double)pmc.WorkingSetSize / (1024.0 * 1024.0);
+            }
+            CloseHandle(process);
+        }
+    } while (Process32NextW(snap, &pe));
     CloseHandle(snap);
 
     /* Sort by memory descending so heavy workloads appear first */
     if (plist->count > 1) {
         qsort(plist->list, (size_t)plist->count, sizeof(OSProcessInfo), compare_proc_mem_desc);
     }
+    return 1;
 }
 
 static int file_exists_win(const char *path) {

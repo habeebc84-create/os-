@@ -58,7 +58,7 @@ interface ToastItem {
 interface OSProcess {
   pid: number;
   name: string;
-  memoryMB: number;
+  memoryMB: number | null;
   isNew?: boolean;
 }
 
@@ -76,33 +76,9 @@ const C_PROJECT_FILES = [
   { name: 'README.md', label: 'README.md', desc: 'Build, run & viva demo guide' },
 ] as const;
 
-const PREVIEW_PROCESSES: OSProcess[] = [
-  { pid: 1420, name: 'chrome.exe', memoryMB: 642.4 },
-  { pid: 4812, name: 'Code.exe', memoryMB: 518.9 },
-  { pid: 892, name: 'dwm.exe', memoryMB: 134.2 },
-  { pid: 3104, name: 'explorer.exe', memoryMB: 112.7 },
-  { pid: 7220, name: 'simulator.exe', memoryMB: 14.6 },
-  { pid: 6108, name: 'MsMpEng.exe', memoryMB: 204.5 },
-  { pid: 2216, name: 'svchost.exe', memoryMB: 68.3 },
-  { pid: 5510, name: 'WindowsTerminal.exe', memoryMB: 89.1 },
-  { pid: 1096, name: 'SearchHost.exe', memoryMB: 96.4 },
-  { pid: 408, name: 'csrss.exe', memoryMB: 8.2 },
-];
-
-const PREVIEW_HARDWARE: HardwareInfo = {
-  cpuModel: 'Sample Windows processor',
-  physicalCores: 4,
-  logicalProcessors: 8,
-};
-
 const WINDOWS_SOURCE_URL = '/windows-c-project/source.zip';
 const WINDOWS_APP_URL = '/windows-c-project/cpu-simulator-windows-x64.zip';
-const PREVIEW_CPU = 24.5;
-const PREVIEW_RAM = 56.2;
-const PREVIEW_CPU_SERIES = Array.from({ length: 60 }, (_, i) =>
-  Number((18 + Math.sin(i * 0.25) * 8 + (i % 5)).toFixed(1)));
-const PREVIEW_RAM_SERIES = Array.from({ length: 60 }, (_, i) =>
-  Number((54 + Math.cos(i * 0.15) * 3).toFixed(1)));
+const AGENT_CONNECTION_HELP = 'Run Connect Hosted Simulator.cmd on this PC and keep its window open. Allow local network access for this site in your browser settings, then try again.';
 
 function getNextSuggestedPid(list: ProcessInput[]): string {
   const existing = new Set(list.map((p) => p.pid.toLowerCase()));
@@ -173,16 +149,13 @@ const LiveSparkChart = React.memo(function LiveSparkChart({
   const padY = 12;
   const plotW = w - padLeft - padRight;
   const plotH = h - padY * 2;
-  const safeData = data.length > 0 ? data : [0];
-
-  const pts = safeData.map((raw, i) => {
-    const v = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 0;
-    const x = padLeft + (i / Math.max(1, safeData.length - 1)) * plotW;
-    const y = h - padY - (v / 100) * plotH;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const linePath = `M ${pts.join(' L ')}`;
-  const areaPath = `${linePath} L ${(w - padRight).toFixed(1)},${(h - padY).toFixed(1)} L ${padLeft},${(h - padY).toFixed(1)} Z`;
+  const points = data.map((value, i) => ({
+    x: w - padRight - ((data.length - 1 - i) / 59) * plotW,
+    y: h - padY - (value / 100) * plotH,
+  }));
+  const linePath = `M ${points.map(({ x, y }) => `${x},${y}`).join(' L ')}`;
+  const first = points[0];
+  const areaPath = first && `${linePath} L ${w - padRight},${h - padY} L ${first.x},${h - padY} Z`;
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[210px] overflow-visible" role="img" aria-label="Live utilization chart">
@@ -203,15 +176,17 @@ const LiveSparkChart = React.memo(function LiveSparkChart({
           </g>
         );
       })}
-      <path d={areaPath} fill={`url(#${gradientId})`} />
-      <path d={linePath} fill="none" style={{ stroke }} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+      {points.length > 1 && <>
+        <path d={areaPath} fill={`url(#${gradientId})`} />
+        <path d={linePath} fill="none" style={{ stroke }} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+      </>}
+      {points.length === 1 && <circle cx={first.x} cy={first.y} r={3} style={{ fill: stroke }} />}
     </svg>
   );
 });
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('scheduler');
-  const showHardware = activeTab === 'hardware';
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 
   useEffect(() => {
@@ -275,21 +250,19 @@ export default function App() {
   const tickLabelRef = useRef<HTMLSpanElement | null>(null);
 
   const [backendConnected, setBackendConnected] = useState(false);
-  const [autoConnect, setAutoConnect] = useState(window.location.protocol === 'http:');
+  const [autoConnect, setAutoConnect] = useState(() =>
+    window.location.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
+  );
   const backendConnectedRef = useRef(false);
   const connectionRequest = useRef<AbortController | null>(null);
   const processRequest = useRef<AbortController | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  const [hwInfo, setHwInfo] = useState(PREVIEW_HARDWARE);
-  const [liveCpu, setLiveCpu] = useState(PREVIEW_CPU);
-  const [liveRamPct, setLiveRamPct] = useState(PREVIEW_RAM);
-  const [liveRamUsedGB, setLiveRamUsedGB] = useState(8.99);
-  const [liveRamTotalGB, setLiveRamTotalGB] = useState(16);
-  const liveCpuRef = useRef(PREVIEW_CPU);
-  const liveRamRef = useRef(PREVIEW_RAM);
-  const [cpuSeries, setCpuSeries] = useState(PREVIEW_CPU_SERIES);
-  const [ramSeries, setRamSeries] = useState(PREVIEW_RAM_SERIES);
+  const [hwInfo, setHwInfo] = useState<HardwareInfo | null>(null);
+  const [metrics, setMetrics] = useState<LiveMetrics | null>(null);
+  const [metricsStale, setMetricsStale] = useState(false);
+  const [cpuSeries, setCpuSeries] = useState<number[]>([]);
+  const [ramSeries, setRamSeries] = useState<number[]>([]);
 
   const [liveProcesses, setLiveProcesses] = useState<OSProcess[] | null>(null);
   const knownPidsRef = useRef<Set<number> | null>(null);
@@ -336,19 +309,17 @@ export default function App() {
     };
   }, []);
 
-  const applyLiveMetrics = useCallback((metrics: LiveMetrics, resetHistory = false) => {
-    const { cpuPercent, ramPercent, ramUsedMB, ramTotalMB } = metrics;
-    if (![cpuPercent, ramPercent, ramUsedMB, ramTotalMB].every(Number.isFinite)) {
+  const applyLiveMetrics = useCallback((reading: LiveMetrics, resetHistory = false) => {
+    const { cpuPercent, ramPercent, ramUsedMB, ramTotalMB } = reading;
+    if (![cpuPercent, ramPercent, ramUsedMB, ramTotalMB].every(Number.isFinite) ||
+        cpuPercent < 0 || cpuPercent > 100 || ramPercent < 0 || ramPercent > 100 ||
+        ramTotalMB <= 0 || ramUsedMB < 0 || ramUsedMB > ramTotalMB) {
       throw new Error('The Windows agent returned invalid hardware readings.');
     }
-    const cpu = Math.max(0, Math.min(100, cpuPercent));
-    const ram = Math.max(0, Math.min(100, ramPercent));
-    setLiveCpu(cpu);
-    setLiveRamPct(ram);
-    setLiveRamUsedGB(ramUsedMB / 1024);
-    setLiveRamTotalGB(ramTotalMB / 1024);
-    setCpuSeries((series) => resetHistory ? [cpu] : [...series.slice(-59), cpu]);
-    setRamSeries((series) => resetHistory ? [ram] : [...series.slice(-59), ram]);
+    setMetrics(reading);
+    setMetricsStale(false);
+    setCpuSeries((series) => resetHistory ? [cpuPercent] : [...series.slice(-59), cpuPercent]);
+    setRamSeries((series) => resetHistory ? [ramPercent] : [...series.slice(-59), ramPercent]);
   }, []);
 
   const disconnectAgent = useCallback((message: string | null = null) => {
@@ -358,18 +329,14 @@ export default function App() {
     processRequest.current = null;
     knownPidsRef.current = null;
     backendConnectedRef.current = false;
-    liveCpuRef.current = PREVIEW_CPU;
-    liveRamRef.current = PREVIEW_RAM;
     setBackendConnected(false);
     setIsConnecting(false);
     setConnectionError(message);
-    setHwInfo(PREVIEW_HARDWARE);
-    setLiveCpu(PREVIEW_CPU);
-    setLiveRamPct(PREVIEW_RAM);
-    setLiveRamUsedGB(8.99);
-    setLiveRamTotalGB(16);
-    setCpuSeries(PREVIEW_CPU_SERIES);
-    setRamSeries(PREVIEW_RAM_SERIES);
+    setHwInfo(null);
+    setMetrics(null);
+    setMetricsStale(false);
+    setCpuSeries([]);
+    setRamSeries([]);
     setLiveProcesses(null);
     setProcessLoadError(false);
     setIsRefreshingProcs(false);
@@ -407,9 +374,13 @@ export default function App() {
       setConnectionError(null);
       backendConnectedRef.current = true;
       setBackendConnected(true);
-    } catch {
+      setAutoConnect(true);
+    } catch (error) {
       if (manual && !controller.signal.aborted) {
-        setConnectionError('Could not reach the Windows agent. Open the local dashboard on this PC. If it does not load, check PowerShell for build or startup errors. If it loads, check that hosted access is enabled and that your browser allows local network access for this site.');
+        const detail = error instanceof Error && !['AbortError', 'TypeError'].includes(error.name)
+          ? error.message
+          : 'Could not reach the Windows agent.';
+        setConnectionError(`${detail} ${AGENT_CONNECTION_HELP}`);
       }
     } finally {
       if (connectionRequest.current === controller) {
@@ -436,50 +407,34 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (backendConnected || !showHardware) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      liveCpuRef.current = Math.min(92, Math.max(8, liveCpuRef.current + (Math.random() - 0.48) * 9));
-      liveRamRef.current = Math.min(84, Math.max(38, liveRamRef.current + (Math.random() - 0.5) * 1.4));
-      applyLiveMetrics({
-        cpuPercent: liveCpuRef.current,
-        ramPercent: liveRamRef.current,
-        ramUsedMB: (liveRamRef.current / 100) * 16384,
-        ramTotalMB: 16384,
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [applyLiveMetrics, backendConnected, showHardware]);
-
-  useEffect(() => {
     if (!backendConnected) return;
-    const interval = showHardware ? 1000 : 3000;
     const controller = new AbortController();
     let timer: number;
     let failures = 0;
     const poll = async () => {
       if (!document.hidden) {
         try {
-          const metrics = await requestAgent<LiveMetrics>('/api/live', { signal: controller.signal }, 1500);
+          const data = await requestAgent<LiveMetrics>('/api/live', { signal: controller.signal });
           if (controller.signal.aborted || !backendConnectedRef.current) return;
-          if (showHardware) applyLiveMetrics(metrics);
+          applyLiveMetrics(data);
           failures = 0;
         } catch {
           if (controller.signal.aborted) return;
-          if (++failures >= 2) {
-            disconnectAgent('The Windows agent connection was lost. Restart the agent and reconnect.');
+          setMetricsStale(true);
+          if (++failures >= 3) {
+            disconnectAgent('Connection lost. Restart the Windows agent to resume live monitoring.');
             return;
           }
         }
       }
-      timer = window.setTimeout(poll, interval);
+      timer = window.setTimeout(poll, 1000);
     };
-    void poll();
+    timer = window.setTimeout(poll, 1000);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [applyLiveMetrics, backendConnected, disconnectAgent, showHardware]);
+  }, [applyLiveMetrics, backendConnected, disconnectAgent]);
 
   const fetchOsProcesses = useCallback(async (manual = false) => {
     if (!backendConnectedRef.current || processRequest.current) return;
@@ -491,7 +446,8 @@ export default function App() {
       if (controller.signal.aborted) return;
       if (!Array.isArray(data?.processes)) throw new Error('Invalid Windows process list.');
       const incoming = data.processes.filter((process) =>
-        Number.isInteger(process?.pid) && typeof process.name === 'string' && Number.isFinite(process.memoryMB));
+        Number.isInteger(process?.pid) && typeof process.name === 'string' &&
+        (process.memoryMB === null || Number.isFinite(process.memoryMB)));
       const knownPids = knownPidsRef.current;
       setLiveProcesses(incoming.map((process) => ({
         ...process,
@@ -911,7 +867,7 @@ export default function App() {
     if (launchingApp || !backendConnectedRef.current) return;
     setLaunchingApp(app);
     setLaunchNotice(null);
-    const core = hwInfo.affinityCores?.includes(pinCore) ? pinCore : -1;
+    const core = hwInfo?.affinityCores?.includes(pinCore) ? pinCore : -1;
     const requestedAt = Date.now();
     try {
       // The agent waits up to 10 s for the app to become ready, so allow longer than that.
@@ -962,18 +918,18 @@ export default function App() {
     }
   };
 
-  const osProcs = backendConnected ? liveProcesses : PREVIEW_PROCESSES;
   const filteredOsProcs = useMemo(() => {
     const q = procSearch.trim().toLowerCase();
-    return (osProcs ?? [])
+    return (liveProcesses ?? [])
       .filter((p) => !q || p.name.toLowerCase().includes(q) || String(p.pid).includes(q))
       .sort((a, b) => {
         const av = a[procSort.key];
         const bv = b[procSort.key];
+        if (av === null || bv === null) return Number(av === null) - Number(bv === null);
         if (typeof av === 'string' && typeof bv === 'string') return av.localeCompare(bv) * procSort.dir;
-        return ((av as number) - (bv as number)) * procSort.dir;
+        return (Number(av) - Number(bv)) * procSort.dir;
       });
-  }, [osProcs, procSearch, procSort]);
+  }, [liveProcesses, procSearch, procSort]);
 
   const activeSnap = useMemo(() => {
     if (playTick === null || !simResult.ticks.length) return null;
@@ -1122,7 +1078,7 @@ export default function App() {
                   }`}
                 />
                 <span className="truncate">
-                  {backendConnected ? 'Windows agent connected' : 'Browser preview'}
+                  {backendConnected ? 'Windows agent connected' : 'Windows agent disconnected'}
                 </span>
               </div>
             </div>
@@ -1609,13 +1565,14 @@ export default function App() {
                     {backendConnected ? 'Windows agent connected' : 'Connect your Windows PC'}
                   </h2>
                   {backendConnected ? (
-                    <p className="text-xs text-muted">Showing live data from the Windows agent.</p>
+                    <p className="text-xs text-muted" role="status">
+                      {metricsStale ? 'Waiting for new readings. Showing the last received data.' : 'Showing live data from the Windows agent.'}
+                    </p>
                   ) : (
                     <ol className="list-decimal pl-4 text-xs text-muted max-w-2xl space-y-1">
-                      <li>Download the Windows C11 ZIP and extract all files on the PC you want to monitor.</li>
-                      <li>Extract the Windows app ZIP. Double-click <strong>Connect Hosted Simulator.cmd</strong> and keep the window open.</li>
-                      <li>In this browser on the same PC, select Connect Windows Agent.
-                        Allow local network access if prompted.</li>
+                      <li><a href={WINDOWS_APP_URL} download className="text-info underline">Download the Windows app</a> and extract all files on the Windows PC you want to monitor.</li>
+                      <li>Open <strong>Connect Hosted Simulator.cmd</strong> from the extracted folder and keep its window open.</li>
+                      <li>Select <strong>Connect Windows Agent</strong> on this site and allow local network access if your browser asks.</li>
                     </ol>
                   )}
                 </div>
@@ -1634,6 +1591,9 @@ export default function App() {
                   </button>
                 )}
               </div>
+              {!canConnectToAgent && (
+                <p className="mt-3 text-xs text-danger" role="alert">This site needs an HTTPS or loopback Windows agent address.</p>
+              )}
               {!backendConnected && (
                 <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs font-semibold text-info">
                   <a href={WINDOWS_SOURCE_URL} download="windows-c11-project.zip" className="inline-flex items-center min-h-6 hover:underline">Download C11 source ZIP</a>
@@ -1645,22 +1605,22 @@ export default function App() {
           )}
 
           {/* ================= TAB 2: LIVE HARDWARE MONITOR ================= */}
-          {activeTab === 'hardware' && (
+          {activeTab === 'hardware' && hwInfo && metrics && (
             <div className="flex flex-col gap-5">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="liquid-glass p-5">
-                  <div className="text-xs font-semibold text-muted">{backendConnected ? 'Processor Model (Win32 Registry)' : 'Processor Model (Sample)'}</div>
+                  <div className="text-xs font-semibold text-muted">Processor Model</div>
                   <div className="text-base font-bold mt-2 leading-snug">{hwInfo.cpuModel}</div>
                 </div>
                 <div className="liquid-glass p-5">
                   <div className="text-xs font-semibold text-muted">Physical Cores</div>
                   <div className="text-3xl font-extrabold mt-1 tabular-nums">{hwInfo.physicalCores}</div>
-                  <div className="text-[11px] text-muted mt-1">{backendConnected ? 'GetLogicalProcessorInformation' : 'Sample hardware topology'}</div>
+                  <div className="text-[11px] text-muted mt-1">Windows processor topology</div>
                 </div>
                 <div className="liquid-glass p-5">
                   <div className="text-xs font-semibold text-muted">Logical Processors</div>
                   <div className="text-3xl font-extrabold mt-1 tabular-nums">{hwInfo.logicalProcessors}</div>
-                  <div className="text-[11px] text-muted mt-1">{backendConnected ? 'Hardware execution threads' : 'Sample hardware topology'}</div>
+                  <div className="text-[11px] text-muted mt-1">Hardware execution threads</div>
                 </div>
               </div>
 
@@ -1668,7 +1628,7 @@ export default function App() {
                 {/* Circular CPU Gauge */}
                 <div className="liquid-glass p-5 sm:p-6 flex items-center gap-6 flex-wrap">
                   <div className="relative w-36 h-36 shrink-0">
-                    <svg className="w-36 h-36 -rotate-90" viewBox="0 0 140 140" role="img" aria-label={`CPU load ${liveCpu.toFixed(1)} percent`}>
+                    <svg className="w-36 h-36 -rotate-90" viewBox="0 0 140 140" role="img" aria-label={`CPU load ${metrics.cpuPercent.toFixed(1)} percent`}>
                       <defs>
                         <linearGradient id="cpuGaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                           <stop offset="0%" style={{ stopColor: 'var(--primary-action)' }} />
@@ -1685,13 +1645,13 @@ export default function App() {
                         strokeWidth="12"
                         strokeLinecap="round"
                         strokeDasharray={gaugeCirc}
-                        strokeDashoffset={gaugeCirc * (1 - Math.min(100, Math.max(0, liveCpu)) / 100)}
+                        strokeDashoffset={gaugeCirc * (1 - metrics.cpuPercent / 100)}
                         className="transition-all duration-500"
                       />
                     </svg>
                     <div className="absolute inset-0 flex flex-col items-center justify-center">
                       <div className="text-2xl font-extrabold">
-                        <AnimatedNumber value={liveCpu} decimals={1} suffix="%" />
+                        <AnimatedNumber value={metrics.cpuPercent} decimals={1} suffix="%" />
                       </div>
                       <div className="text-[11px] text-muted font-semibold">CPU Load</div>
                     </div>
@@ -1699,9 +1659,7 @@ export default function App() {
                   <div className="flex-1 min-w-[180px]">
                     <h3 className="text-base font-bold">Live System CPU Utilization</h3>
                     <p className="text-xs text-muted mt-1.5 leading-relaxed">
-                      {backendConnected
-                        ? <>Measured with <code className="text-info">GetSystemTimes</code> across idle, kernel, and user time counters.</>
-                        : 'Simulated CPU usage for the browser preview. Connect the Windows agent for real readings.'}
+                      Measured with <code className="text-info">GetSystemTimes</code> across idle, kernel, and user time counters.
                     </p>
                   </div>
                 </div>
@@ -1709,7 +1667,7 @@ export default function App() {
                 {/* Circular RAM Gauge */}
                 <div className="liquid-glass p-5 sm:p-6 flex items-center gap-6 flex-wrap">
                   <div className="relative w-36 h-36 shrink-0">
-                    <svg className="w-36 h-36 -rotate-90" viewBox="0 0 140 140" role="img" aria-label={`RAM usage ${liveRamPct.toFixed(1)} percent`}>
+                    <svg className="w-36 h-36 -rotate-90" viewBox="0 0 140 140" role="img" aria-label={`RAM usage ${metrics.ramPercent.toFixed(1)} percent`}>
                       <defs>
                         <linearGradient id="ramGaugeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                           <stop offset="0%" style={{ stopColor: 'var(--warning)' }} />
@@ -1726,13 +1684,13 @@ export default function App() {
                         strokeWidth="12"
                         strokeLinecap="round"
                         strokeDasharray={gaugeCirc}
-                        strokeDashoffset={gaugeCirc * (1 - Math.min(100, Math.max(0, liveRamPct)) / 100)}
+                        strokeDashoffset={gaugeCirc * (1 - metrics.ramPercent / 100)}
                         className="transition-all duration-500"
                       />
                     </svg>
                     <div className="absolute inset-0 flex flex-col items-center justify-center">
                       <div className="text-2xl font-extrabold">
-                        <AnimatedNumber value={liveRamPct} decimals={1} suffix="%" />
+                        <AnimatedNumber value={metrics.ramPercent} decimals={1} suffix="%" />
                       </div>
                       <div className="text-[11px] text-muted font-semibold">Memory</div>
                     </div>
@@ -1740,12 +1698,10 @@ export default function App() {
                   <div className="flex-1 min-w-[180px]">
                     <h3 className="text-base font-bold">Live Physical Memory (RAM)</h3>
                     <div className="text-sm font-semibold text-ink mt-1.5 tabular-nums">
-                      {liveRamUsedGB.toFixed(2)} GB / {liveRamTotalGB.toFixed(2)} GB used
+                      {(metrics.ramUsedMB / 1024).toFixed(2)} GB / {(metrics.ramTotalMB / 1024).toFixed(2)} GB used
                     </div>
                     <p className="text-xs text-muted mt-1">
-                      {backendConnected
-                        ? <>Measured using <code className="text-accent">GlobalMemoryStatusEx</code>.</>
-                        : 'Simulated RAM usage.'}
+                      Measured using <code className="text-accent">GlobalMemoryStatusEx</code>.
                     </p>
                   </div>
                 </div>
@@ -1753,13 +1709,11 @@ export default function App() {
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <div className="liquid-glass p-5 sm:p-6">
-                  <h3 className="text-base font-bold mb-1">CPU Utilization — Last 60 Seconds</h3>
-                  <p className="text-xs text-muted mb-4">{backendConnected ? 'Live Windows readings' : 'Simulated preview readings'}</p>
+                  <h3 className="text-base font-bold mb-1">CPU Utilization — Last 60 Readings</h3>
                   <LiveSparkChart data={cpuSeries} stroke="var(--accent)" gradientId="cpuAreaFill" />
                 </div>
                 <div className="liquid-glass p-5 sm:p-6">
-                  <h3 className="text-base font-bold mb-1">RAM Utilization — Last 60 Seconds</h3>
-                  <p className="text-xs text-muted mb-4">{backendConnected ? 'Live Windows readings' : 'Simulated preview readings'}</p>
+                  <h3 className="text-base font-bold mb-1">RAM Utilization — Last 60 Readings</h3>
                   <LiveSparkChart data={ramSeries} stroke="var(--warning)" gradientId="ramAreaFill" />
                 </div>
               </div>
@@ -1786,11 +1740,11 @@ export default function App() {
                       id="pinCoreSelect"
                       value={pinCore}
                       onChange={(e) => setPinCore(Number(e.target.value))}
-                      disabled={!backendConnected || !hwInfo.affinityCores?.length || launchingApp !== null}
+                      disabled={!backendConnected || !hwInfo?.affinityCores?.length || launchingApp !== null}
                       className="h-9 px-3 rounded-xl panel-inset border border-neutral-ui/18 text-xs text-ink outline-none focus:border-brand disabled:opacity-50"
                     >
                       <option value={-1}>OS Default (Auto)</option>
-                      {hwInfo.affinityCores?.map((core) => (
+                      {hwInfo?.affinityCores?.map((core) => (
                         <option key={core} value={core}>
                           Core {core}
                         </option>
@@ -1844,15 +1798,15 @@ export default function App() {
 
               <LaunchResultsPanel connected={backendConnected} launches={launchHistory} onClear={() => setLaunchHistory([])} />
 
-              <div className="liquid-glass p-5 sm:p-6">
+              <div className="liquid-glass p-5 sm:p-6" hidden={!backendConnected}>
                 <div className="flex items-center justify-between gap-4 flex-wrap mb-4">
                   <div>
                     <h2 className="text-[17px] font-bold">
-                      {backendConnected ? 'Running Windows Processes' : 'Sample Process List'}{' '}
+                      Running Windows Processes{' '}
                       (<span className="tabular-nums">{filteredOsProcs.length}</span>)
                     </h2>
                     <p className="text-xs text-muted mt-0.5">
-                      {backendConnected ? 'Toolhelp32Snapshot + GetProcessMemoryInfo.' : 'Example processes for exploring search and sorting.'}
+                      Windows working-set memory per process.
                     </p>
                   </div>
                   <div className="flex items-center gap-2.5 flex-wrap w-full sm:w-auto">
@@ -1889,7 +1843,9 @@ export default function App() {
                 </div>
 
                 {processLoadError && (
-                  <p className="mb-3 text-xs text-danger" role="alert">Could not refresh the Windows process list. Select Refresh to retry.</p>
+                  <p className="mb-3 text-xs text-danger" role="alert">
+                    Could not refresh the Windows process list. {liveProcesses && 'Showing the last successful list.'}
+                  </p>
                 )}
                 <div className="overflow-x-auto max-h-[420px]" tabIndex={0} role="region" aria-label="Windows process list">
                   <table className="w-full text-sm tabular-nums">
@@ -1923,7 +1879,7 @@ export default function App() {
                         >
                           <td className="py-2.5 pr-4 font-semibold">{p.name}</td>
                           <td className="py-2.5 px-4 text-ink">{p.pid}</td>
-                          <td className="py-2.5 pl-4 font-medium">{p.memoryMB.toFixed(2)} MB</td>
+                          <td className="py-2.5 pl-4 font-medium">{p.memoryMB === null ? 'Unavailable' : `${p.memoryMB.toFixed(2)} MB`}</td>
                         </tr>
                       ))}
                       {!filteredOsProcs.length && (

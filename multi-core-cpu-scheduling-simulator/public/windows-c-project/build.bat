@@ -11,7 +11,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-gcc -std=c11 -O2 -Wall -Wextra server.c scheduler.c monitor.c -o simulator.exe -lws2_32 -lpsapi -ladvapi32
+gcc -std=c11 -O2 -Wall -Wextra server.c scheduler.c monitor.c -o simulator.exe -lws2_32 -lpsapi -ladvapi32 -lshell32
 
 if %ERRORLEVEL% NEQ 0 (
     echo.
@@ -32,5 +32,5 @@ exit /b 0
 
 :hosted
 echo Keep this window open while using the hosted dashboard. Press Ctrl+C to stop.
-simulator.exe --allow-hosted
+simulator.exe --allow-hosted --open
 exit /b %ERRORLEVEL%

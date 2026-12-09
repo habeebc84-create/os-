@@ -22,8 +22,9 @@ typedef struct {
 
 typedef struct {
     unsigned long pid;
-    char name[260];
+    char name[3 * 260];           /* UTF-8 conversion of a Win32 executable name */
     double memory_mb;
+    int memory_available;
 } OSProcessInfo;
 
 typedef struct {
@@ -83,8 +84,8 @@ void monitor_cleanup(void);
 
 /* Module 2 Windows API observers */
 void monitor_get_hardware(HardwareInfo *info);
-void monitor_get_live_metrics(LiveMetrics *metrics);
-void monitor_get_processes(OSProcessList *plist);
+int monitor_get_live_metrics(LiveMetrics *metrics);
+int monitor_get_processes(OSProcessList *plist);
 
 /* Whitelisted application launcher with optional CPU core affinity pinning */
 int monitor_launch_app(const char *app_key, int pin_core, LaunchResult *res);

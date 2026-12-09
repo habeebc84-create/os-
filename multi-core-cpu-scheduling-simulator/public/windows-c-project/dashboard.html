@@ -770,7 +770,13 @@
     <div class="orb orb-orange" data-depth="14"></div>
   </div>
 
-  <div class="app-shell">
+  <section class="glass glass-card" id="startupHelp" hidden>
+    <h1>Start the Windows simulator first</h1>
+    <p>Extract all the files. Run <strong>Start Simulator.cmd</strong> from the Windows app ZIP, or build and run <strong>simulator.exe</strong> from the C11 source ZIP.</p>
+    <p><a href="http://127.0.0.1:8080/">Open the local dashboard</a></p>
+  </section>
+
+  <div class="app-shell" id="appShell">
     <!-- Floating Glass Sidebar -->
     <aside class="sidebar glass">
       <div>
@@ -810,7 +816,7 @@
         <div class="topbar-title">Multi-Core CPU Scheduling Simulator</div>
         <div class="status-pill" id="backendStatus">
           <span class="status-dot" id="statusDot"></span>
-          <span id="statusText">Connecting...</span>
+          <span id="statusText" role="status">Connecting...</span>
         </div>
       </header>
 
@@ -1028,7 +1034,7 @@
                 <circle class="gauge-fg" id="cpuGaugeArc" cx="70" cy="70" r="56" stroke="url(#cpuGrad)" stroke-dasharray="351.86" stroke-dashoffset="351.86"/>
               </svg>
               <div class="gauge-center">
-                <div class="gauge-num" id="liveCpuText">0.0%</div>
+                <div class="gauge-num" id="liveCpuText">—</div>
                 <div class="gauge-unit">CPU Load</div>
               </div>
             </div>
@@ -1051,7 +1057,7 @@
                 <circle class="gauge-fg" id="ramGaugeArc" cx="70" cy="70" r="56" stroke="url(#ramGrad)" stroke-dasharray="351.86" stroke-dashoffset="351.86"/>
               </svg>
               <div class="gauge-center">
-                <div class="gauge-num" id="liveRamText">0.0%</div>
+                <div class="gauge-num" id="liveRamText">—</div>
                 <div class="gauge-unit">Memory</div>
               </div>
             </div>
@@ -1135,7 +1141,7 @@
         <div class="glass glass-card">
           <div class="section-head">
             <div>
-              <div class="section-title">Running Windows Processes (<span id="procCountText" class="tabular">0</span>)</div>
+              <div class="section-title">Running Windows Processes (<span id="procCountText" class="tabular">—</span>)</div>
               <div class="section-sub">Observed via <code>CreateToolhelp32Snapshot</code> + <code>GetProcessMemoryInfo</code></div>
             </div>
             <div class="btn-row">
@@ -1143,6 +1149,7 @@
               <button class="btn btn-sm" id="refreshProcsBtn">Refresh Now</button>
             </div>
           </div>
+          <p class="section-sub" id="procLoadStatus" role="status"></p>
           <div class="table-wrap" style="max-height:470px; overflow-y:auto;">
             <table>
               <thead>
@@ -1225,6 +1232,14 @@
 
 <script>
 (() => {
+  const localDashboard = location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname) &&
+    ['/', '/dashboard.html'].includes(location.pathname);
+  if (!localDashboard) {
+    document.getElementById('appShell').style.display = 'none';
+    document.getElementById('startupHelp').hidden = false;
+    return;
+  }
+
   const API_BASE = '';
   const PROC_GRADIENTS = [
     'linear-gradient(135deg, #0A84FF, #38BDF8)',
@@ -1245,7 +1260,7 @@
     { pid: 'P4', arrival: 3, burst: 5, priority: 2 },
     { pid: 'P5', arrival: 4, burst: 2, priority: 5 }
   ];
-  let pidColorMap = {};
+  let pidColorMap = Object.create(null);
   let lastSim = null;
   let playRaf = null;
   let isPlaying = false;
@@ -1256,6 +1271,9 @@
   let procSort = { key: 'memoryMB', dir: -1 };
   let cpuHistory = Array(60).fill(null);
   let ramHistory = Array(60).fill(null);
+  let hardwareLoaded = false;
+  let readingLiveMetrics = false;
+  let readingProcesses = false;
 
   let activeTab = 'scheduler';
 
@@ -1393,7 +1411,7 @@
     ];
     $('coresInput').value = 2;
     $('quantumInput').value = 3;
-    pidColorMap = {};
+    pidColorMap = Object.create(null);
     renderInputTable();
     showToast('Sample workload loaded (P1–P5, 2 cores, Q=3)', '#0A84FF');
   });
@@ -1401,7 +1419,7 @@
   $('randomProcBtn').addEventListener('click', () => {
     const n = 5 + Math.floor(Math.random() * 4);
     processList = [];
-    pidColorMap = {};
+    pidColorMap = Object.create(null);
     for (let i = 1; i <= n; i++) {
       processList.push({
         pid: `P${i}`,
@@ -1648,7 +1666,7 @@
 
   async function fetchHardware() {
     try {
-      const res = await fetch(`${API_BASE}/api/hardware`);
+      const res = await fetch(`${API_BASE}/api/hardware`, { signal: AbortSignal.timeout(2500) });
       if (!res.ok) throw new Error();
       const hw = await res.json();
       $('hwCpuModel').textContent = hw.cpuModel;
@@ -1662,23 +1680,26 @@
       pinSel.replaceChildren(new Option('OS Default (Auto)', '-1'));
       for (const core of affinityCores) pinSel.add(new Option(`Core ${core}`, String(core)));
       if (affinityCores.includes(selectedCore)) pinSel.value = String(selectedCore);
-      setBackendOnline(true);
+      hardwareLoaded = true;
     } catch {
-      setBackendOnline(false);
+      hardwareLoaded = false;
     }
   }
 
   function setBackendOnline(online) {
     $('statusDot').classList.toggle('online', online);
-    $('statusText').textContent = online ? 'Backend connected' : 'Disconnected';
+    $('statusText').textContent = online ? 'Backend connected' : 'Live readings unavailable';
   }
 
   async function pollLiveMetrics() {
+    if (readingLiveMetrics) return;
+    readingLiveMetrics = true;
     try {
-      const res = await fetch(`${API_BASE}/api/live`);
+      const res = await fetch(`${API_BASE}/api/live`, { signal: AbortSignal.timeout(2500) });
       if (!res.ok) throw new Error();
       const m = await res.json();
-      setBackendOnline(true);
+      if (!hardwareLoaded) await fetchHardware();
+      setBackendOnline(hardwareLoaded);
       animateNumber($('liveCpuText'), m.cpuPercent, 1, '%');
       animateNumber($('liveRamText'), m.ramPercent, 1, '%');
       setGauge('cpuGaugeArc', m.cpuPercent);
@@ -1689,24 +1710,37 @@
       ramHistory.push(m.ramPercent); ramHistory.shift();
       if (activeTab === 'hardware') renderHistoryCharts();
     } catch {
+      hardwareLoaded = false;
       setBackendOnline(false);
+      for (const id of ['liveCpuText', 'liveRamText']) $(id).textContent = '—';
+      setGauge('cpuGaugeArc', 0);
+      setGauge('ramGaugeArc', 0);
+      $('ramDetailText').textContent = 'Waiting for current readings…';
+    } finally {
+      readingLiveMetrics = false;
     }
   }
 
   /* ================= TAB 3: PROCESS MONITOR ================= */
   async function fetchProcesses(manual = false) {
+    if (readingProcesses) return;
+    readingProcesses = true;
     try {
-      const res = await fetch(`${API_BASE}/api/processes`);
+      const res = await fetch(`${API_BASE}/api/processes`, { signal: AbortSignal.timeout(2500) });
       if (!res.ok) throw new Error();
       const data = await res.json();
       osProcesses = data.processes || [];
       $('procCountText').textContent = data.count;
       renderOsProcesses();
-      setBackendOnline(true);
+      $('procLoadStatus').textContent = '';
       if (manual) showToast(`Refreshed ${data.count} Windows processes`, '#64D2FF');
     } catch {
-      setBackendOnline(false);
+      $('procLoadStatus').textContent = osProcesses.length
+        ? 'Could not refresh Windows processes. Showing the last successful list.'
+        : 'Windows process list unavailable.';
       if (manual) showToast('Could not refresh Windows processes', '#FF453A');
+    } finally {
+      readingProcesses = false;
     }
   }
 
@@ -1715,6 +1749,7 @@
     let list = osProcesses.filter(p => !q || p.name.toLowerCase().includes(q) || String(p.pid).includes(q));
     list.sort((a, b) => {
       const av = a[procSort.key], bv = b[procSort.key];
+      if (av === null || bv === null) return Number(av === null) - Number(bv === null);
       if (typeof av === 'string') return av.localeCompare(bv) * procSort.dir;
       return (av - bv) * procSort.dir;
     });
@@ -1725,12 +1760,12 @@
     if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--text-muted);padding:20px;">No matching processes found.</td></tr>';
     } else {
-      tbody.innerHTML = list.slice(0, 150).map(p => {
+      tbody.innerHTML = list.map(p => {
         const isNew = !isFirstLoad && !knownPids.has(p.pid);
         return `<tr class="${isNew ? 'new-proc' : ''}">
           <td><strong>${escapeHtml(p.name)}</strong></td>
           <td>${p.pid}</td>
-          <td>${p.memoryMB.toFixed(2)} MB</td>
+          <td>${p.memoryMB === null ? 'Unavailable' : `${p.memoryMB.toFixed(2)} MB`}</td>
         </tr>`;
       }).join('');
     }
@@ -1956,7 +1991,6 @@
 
   /* Bootstrap on Load */
   renderInputTable();
-  fetchHardware();
   pollLiveMetrics();
   setInterval(pollLiveMetrics, 1000);
   setInterval(() => { if (activeTab === 'processes') fetchProcesses(); }, 4000);

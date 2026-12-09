@@ -28,7 +28,7 @@ The browser simulator works without credentials or a backend. The optional Windo
 - The browser simulation supports 1–8 CPU cores; the queue supports up to 64 processes.
 - Results include Gantt timelines, replay, per-process timing, core utilization, and cross-algorithm analytics.
 - The Windows agent provides live hardware and process monitoring and can launch verified executables.
-- No API keys or secrets are required. Actual hardware telemetry is available only after connecting the Windows agent; browser preview readings are illustrative.
+- No API keys or secrets are required. Hardware and process telemetry is available after connecting the Windows agent.
 
 ## Brand Commitments
 
@@ -36,11 +36,11 @@ The established product name is Multi-Core CPU Scheduling Simulator. The current
 
 ## Evidence on Hand
 
-The README, React application, scheduler engine, Windows agent client, and downloadable C11 source in this repository are the product source of truth. Browser preview telemetry is sample data, not a claim about a visitor's computer. No customer, benchmark, or commercial claims are established.
+The README, React application, scheduler engine, Windows agent client, and downloadable C11 source in this repository are the product source of truth. Hardware and process telemetry comes from the connected Windows PC. No customer, benchmark, or commercial claims are established.
 
 ## Product Principles
 
 - Keep algorithm configuration, workload editing, and results in one connected simulation flow.
 - Make scheduling decisions and timing formulas inspectable.
-- Label sample data and preview telemetry clearly.
+- Label sample scheduling workloads clearly and show unavailable monitoring data explicitly.
 - Keep live Windows monitoring optional and explain how to connect it.

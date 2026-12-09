@@ -2,11 +2,12 @@ Multi-Core CPU Scheduling Simulator for Windows 10 or 11 (x64)
 
 Extract all files to the same folder. No compiler is required.
 
-For the local app, double-click Start Simulator.cmd and open
-http://127.0.0.1:8080/ in your browser.
+Double-click Start Simulator.cmd to open the local dashboard at
+http://127.0.0.1:8080/.
 
-For the hosted dashboard, double-click Connect Hosted Simulator.cmd.
-Open https://multi-core-cpu-scheduling-simulator.vercel.app/ and select
-Connect Windows Agent. Grant local network access if prompted.
+Double-click Connect Hosted Simulator.cmd to open the hosted website.
+In Live Hardware Monitor or Process Monitor, select Connect Windows Agent
+and allow local network access if your browser asks.
 
 Keep the console window open while using the app. Press Ctrl+C to stop.
+If port 8080 is already in use, close the other simulator window and retry.
