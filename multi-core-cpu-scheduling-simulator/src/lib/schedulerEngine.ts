@@ -128,19 +128,23 @@ export function validateProcessInput(
     return { ok: false, error: `PID "${trimmedPid}" already exists in the queue.` };
   }
 
-  if (!Number.isFinite(candidate.arrival) || candidate.arrival < SIM_LIMITS.MIN_ARRIVAL || candidate.arrival > SIM_LIMITS.MAX_ARRIVAL) {
+  if (![candidate.arrival, candidate.burst, candidate.priority].every(Number.isInteger)) {
+    return { ok: false, error: 'Enter a whole number for arrival, burst, and priority.' };
+  }
+
+  if (candidate.arrival < SIM_LIMITS.MIN_ARRIVAL || candidate.arrival > SIM_LIMITS.MAX_ARRIVAL) {
     return {
       ok: false,
       error: `Arrival time must be between ${SIM_LIMITS.MIN_ARRIVAL} and ${SIM_LIMITS.MAX_ARRIVAL}.`,
     };
   }
-  if (!Number.isFinite(candidate.burst) || candidate.burst < SIM_LIMITS.MIN_BURST || candidate.burst > SIM_LIMITS.MAX_BURST) {
+  if (candidate.burst < SIM_LIMITS.MIN_BURST || candidate.burst > SIM_LIMITS.MAX_BURST) {
     return {
       ok: false,
       error: `Burst time must be between ${SIM_LIMITS.MIN_BURST} and ${SIM_LIMITS.MAX_BURST}.`,
     };
   }
-  if (!Number.isFinite(candidate.priority) || candidate.priority < SIM_LIMITS.MIN_PRIORITY || candidate.priority > SIM_LIMITS.MAX_PRIORITY) {
+  if (candidate.priority < SIM_LIMITS.MIN_PRIORITY || candidate.priority > SIM_LIMITS.MAX_PRIORITY) {
     return {
       ok: false,
       error: `Priority must be between ${SIM_LIMITS.MIN_PRIORITY} and ${SIM_LIMITS.MAX_PRIORITY}.`,
@@ -151,9 +155,9 @@ export function validateProcessInput(
     ok: true,
     value: {
       pid: trimmedPid,
-      arrival: Math.floor(candidate.arrival),
-      burst: Math.floor(candidate.burst),
-      priority: Math.floor(candidate.priority),
+      arrival: candidate.arrival,
+      burst: candidate.burst,
+      priority: candidate.priority,
     },
   };
 }
@@ -481,6 +485,32 @@ export function runMultiCoreSimulation(
       })),
     },
   };
+}
+
+/** Older Windows agents can return a partial timeline alongside correct metrics. */
+export function hasCompleteAgentTimeline(result: SimResult, coreCount: number): boolean {
+  const makespan = result?.metrics?.makespan;
+  if (!Number.isInteger(makespan) || makespan <= 0 || makespan > SIM_LIMITS.MAX_SIM_TICKS ||
+      result.cores !== coreCount || !Array.isArray(result.ticks) || result.ticks.length !== makespan ||
+      !Array.isArray(result.gantt) || !Array.isArray(result.processes) ||
+      !Array.isArray(result.metrics.coreUtilization)) return false;
+
+  const coreEnds = Array<number>(coreCount).fill(0);
+  for (const segment of result.gantt) {
+    if (!segment || coreEnds[segment.core] === undefined || segment.start !== coreEnds[segment.core] ||
+        !Number.isInteger(segment.end) || segment.end <= segment.start || segment.end > makespan) return false;
+    coreEnds[segment.core] = segment.end;
+  }
+  if (coreEnds.some((end) => end !== makespan)) return false;
+
+  const arrivals = result.processes.map((process) => process.arrival).sort((a, b) => a - b);
+  let arrived = 0;
+  return result.ticks.every((snapshot, tick) => {
+    while (arrived < arrivals.length && arrivals[arrived] <= tick) arrived++;
+    return snapshot?.tick === tick && Array.isArray(snapshot.cores) && snapshot.cores.length === coreCount &&
+      Array.isArray(snapshot.readyQueue) &&
+      snapshot.completed + snapshot.readyQueue.length + snapshot.cores.filter((pid) => pid !== 'IDLE').length === arrived;
+  });
 }
 
 export function compareAllAlgorithms(

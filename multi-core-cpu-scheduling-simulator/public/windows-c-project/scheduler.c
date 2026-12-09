@@ -65,11 +65,8 @@ typedef struct {
     int makespan;
     int context_switches;
 
-    /* Recorded Gantt timeline and per-tick live snapshots */
-    int num_segments;
-    GanttSegment segments[MAX_SEGMENTS];
-    int num_snapshots;
-    TickSnapshot snapshots[MAX_SNAPSHOTS];
+    SimTimeline *timeline;
+    GanttSegment *last_segment[MAX_CORES];
 
     /* Windows synchronization primitives */
     CRITICAL_SECTION lock;
@@ -163,51 +160,34 @@ static void record_gantt_tick(SimContext *ctx, int core_id, int proc_idx, int t)
     const char *label = (proc_idx >= 0) ? ctx->procs[proc_idx].pid : "IDLE";
     int is_idle = (proc_idx < 0) ? 1 : 0;
 
-    /* Coalesce with the most recent segment on the same core if contiguous and same PID */
-    for (int i = ctx->num_segments - 1; i >= 0; i--) {
-        if (ctx->segments[i].core == core_id) {
-            if (ctx->segments[i].end == t &&
-                ctx->segments[i].is_idle == is_idle &&
-                strcmp(ctx->segments[i].pid, label) == 0) {
-                ctx->segments[i].end = t + 1;
-                return;
-            }
-            break;
-        }
+    GanttSegment *last = ctx->last_segment[core_id];
+    if (last && last->end == t && last->is_idle == is_idle && strcmp(last->pid, label) == 0) {
+        last->end = t + 1;
+        return;
     }
 
-    if (ctx->num_segments < MAX_SEGMENTS) {
-        GanttSegment *seg = &ctx->segments[ctx->num_segments++];
-        seg->core = core_id;
-        strncpy(seg->pid, label, PID_MAX_LEN - 1);
-        seg->pid[PID_MAX_LEN - 1] = '\0';
-        seg->is_idle = is_idle;
-        seg->start = t;
-        seg->end = t + 1;
-    }
+    SimTimeline *timeline = ctx->timeline;
+    GanttSegment *seg = &timeline->segments[timeline->num_segments++];
+    seg->core = core_id;
+    strncpy(seg->pid, label, PID_MAX_LEN - 1);
+    seg->pid[PID_MAX_LEN - 1] = '\0';
+    seg->is_idle = is_idle;
+    seg->start = t;
+    seg->end = t + 1;
+    ctx->last_segment[core_id] = seg;
 }
 
 /* Capture live tick snapshot for tick-by-tick dashboard animation */
 static void record_tick_snapshot(SimContext *ctx, int t) {
-    if (ctx->num_snapshots >= MAX_SNAPSHOTS) return;
-    TickSnapshot *snap = &ctx->snapshots[ctx->num_snapshots++];
+    SimTimeline *timeline = ctx->timeline;
+    TickSnapshot *snap = &timeline->snapshots[timeline->num_snapshots++];
     snap->tick = t;
     snap->completed_count = ctx->completed_count;
     for (int c = 0; c < ctx->cfg.num_cores; c++) {
-        int p = ctx->cores[c].assigned_proc;
-        if (p >= 0) {
-            strncpy(snap->core_pid[c], ctx->procs[p].pid, PID_MAX_LEN - 1);
-            snap->core_pid[c][PID_MAX_LEN - 1] = '\0';
-        } else {
-            strcpy(snap->core_pid[c], "IDLE");
-        }
+        snap->core_procs[c] = ctx->cores[c].assigned_proc;
     }
     snap->ready_count = ctx->ready_count;
-    int cap = (ctx->ready_count < 8) ? ctx->ready_count : 8;
-    for (int i = 0; i < cap; i++) {
-        strncpy(snap->ready_pids[i], ctx->procs[ctx->ready_queue[i]].pid, PID_MAX_LEN - 1);
-        snap->ready_pids[i][PID_MAX_LEN - 1] = '\0';
-    }
+    memcpy(snap->ready_procs, ctx->ready_queue, (size_t)ctx->ready_count * sizeof(ctx->ready_queue[0]));
 }
 
 /* Handle preemptive replacement for SRTF and Preemptive Priority */
@@ -361,9 +341,9 @@ static DWORD WINAPI dispatcher_thread_proc(LPVOID param) {
                     ctx->procs[p].first_start = t;
                 }
             }
-            record_gantt_tick(ctx, c, p, t);
+            if (ctx->timeline) record_gantt_tick(ctx, c, p, t);
         }
-        record_tick_snapshot(ctx, t);
+        if (ctx->timeline) record_tick_snapshot(ctx, t);
 
         LeaveCriticalSection(&ctx->lock);
 
@@ -427,7 +407,13 @@ static DWORD WINAPI clock_thread_proc(LPVOID param) {
 /* ============================================================================
  * PUBLIC API: Run Multi-Core Simulation & Compute Exact Module 3 Metrics
  * ============================================================================ */
-int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *cfg, SimResult *out) {
+void free_sim_timeline(SimTimeline *timeline) {
+    free(timeline->segments);
+    free(timeline->snapshots);
+    *timeline = (SimTimeline){0};
+}
+
+int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *cfg, SimResult *out, SimTimeline *timeline) {
     if (!inputs || !cfg || !out || num_procs <= 0 || num_procs > MAX_PROCS) {
         return -1;
     }
@@ -441,6 +427,8 @@ int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *c
     if (ctx->cfg.quantum < 1) ctx->cfg.quantum = 1;
 
     ctx->num_procs = num_procs;
+    int latest_arrival = 0;
+    long long total_burst = 0;
     for (int i = 0; i < num_procs; i++) {
         strncpy(ctx->procs[i].pid, inputs[i].pid, PID_MAX_LEN - 1);
         ctx->procs[i].pid[PID_MAX_LEN - 1] = '\0';
@@ -451,6 +439,22 @@ int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *c
         ctx->procs[i].first_start = -1;
         ctx->procs[i].completion  = 0;
         ctx->procs[i].state       = PROC_NEW;
+        if (ctx->procs[i].arrival > latest_arrival) latest_arrival = ctx->procs[i].arrival;
+        total_burst += ctx->procs[i].burst;
+    }
+
+    if (timeline) {
+        /* After the final arrival, each remaining tick executes at least one process. */
+        long long tick_bound = latest_arrival + total_burst;
+        size_t ticks = (size_t)(tick_bound < MAX_SIM_TICKS ? tick_bound : MAX_SIM_TICKS);
+        timeline->segments = malloc(ticks * (size_t)ctx->cfg.num_cores * sizeof(GanttSegment));
+        timeline->snapshots = malloc(ticks * sizeof(TickSnapshot));
+        if (!timeline->segments || !timeline->snapshots) {
+            free_sim_timeline(timeline);
+            free(ctx);
+            return -1;
+        }
+        ctx->timeline = timeline;
     }
 
     for (int c = 0; c < ctx->cfg.num_cores; c++) {
@@ -479,6 +483,7 @@ int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *c
         if (ctx->ev_clock_tick)    CloseHandle(ctx->ev_clock_tick);
         if (ctx->ev_tick_complete) CloseHandle(ctx->ev_tick_complete);
         DeleteCriticalSection(&ctx->lock);
+        if (timeline) free_sim_timeline(timeline);
         free(ctx);
         return -1;
     }
@@ -522,6 +527,7 @@ int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *c
         CloseHandle(ctx->ev_clock_tick);
         CloseHandle(ctx->ev_tick_complete);
         DeleteCriticalSection(&ctx->lock);
+        if (timeline) free_sim_timeline(timeline);
         free(ctx);
         return -1;
     }
@@ -547,13 +553,8 @@ int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *c
     memset(out, 0, sizeof(SimResult));
     out->config           = ctx->cfg;
     out->num_procs        = ctx->num_procs;
-    out->num_segments     = ctx->num_segments;
-    out->num_snapshots    = ctx->num_snapshots;
     out->makespan         = ctx->makespan;
     out->context_switches = ctx->context_switches;
-
-    memcpy(out->segments, ctx->segments, sizeof(GanttSegment) * (size_t)ctx->num_segments);
-    memcpy(out->snapshots, ctx->snapshots, sizeof(TickSnapshot) * (size_t)ctx->num_snapshots);
 
     double sum_tat = 0.0, sum_wt = 0.0, sum_rt = 0.0;
     for (int i = 0; i < ctx->num_procs; i++) {
@@ -597,7 +598,8 @@ int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *c
     return 0;
 }
 
-int run_compare_all(const ProcessInput *inputs, int num_procs, int num_cores, int quantum, int priority_preemptive, CompareResult *out) {
+int run_compare_all(const ProcessInput *inputs, int num_procs, int num_cores, int quantum,
+                    int priority_preemptive, CompareResult *out, SimTimeline timelines[5]) {
     if (!inputs || !out || num_procs <= 0) return -1;
     SchedulingAlgorithm algs[5] = { ALG_FCFS, ALG_SJF, ALG_SRTF, ALG_PRIORITY, ALG_RR };
     out->count = 5;
@@ -607,11 +609,36 @@ int run_compare_all(const ProcessInput *inputs, int num_procs, int num_cores, in
         cfg.num_cores = num_cores;
         cfg.quantum = quantum;
         cfg.priority_preemptive = priority_preemptive;
-        if (run_simulation(inputs, num_procs, &cfg, &out->results[i]) != 0) {
+        if (run_simulation(inputs, num_procs, &cfg, &out->results[i], timelines ? &timelines[i] : NULL) != 0) {
+            if (timelines) {
+                for (int j = 0; j < i; j++) free_sim_timeline(&timelines[j]);
+            }
             return -1;
         }
     }
     return 0;
+}
+
+static int verify_long_timeline(void) {
+    enum { PROCESS_COUNT = 12, BURST = 200, ARRIVAL = 500, END = ARRIVAL + PROCESS_COUNT * BURST };
+    ProcessInput processes[PROCESS_COUNT];
+    for (int i = 0; i < PROCESS_COUNT; i++) {
+        processes[i] = (ProcessInput){ .arrival = ARRIVAL, .burst = BURST, .priority = 1 };
+        snprintf(processes[i].pid, sizeof(processes[i].pid), "P%d", i + 1);
+    }
+
+    SimConfig config = { ALG_RR, 1, 1, 1 };
+    SimResult result;
+    SimTimeline timeline = {0};
+    if (run_simulation(processes, PROCESS_COUNT, &config, &result, &timeline) != 0) return 0;
+
+    int ok = result.makespan == END && result.total_busy_time == PROCESS_COUNT * BURST &&
+             timeline.num_snapshots == END && timeline.num_segments == 1 + PROCESS_COUNT * BURST &&
+             timeline.snapshots[ARRIVAL].ready_count == PROCESS_COUNT - 1 &&
+             timeline.snapshots[END - 1].completed_count == PROCESS_COUNT - 1 &&
+             timeline.segments[timeline.num_segments - 1].end == END;
+    free_sim_timeline(&timeline);
+    return ok;
 }
 
 /* Built-in CLI verification test: simulator.exe --test */
@@ -635,14 +662,22 @@ int run_builtin_cli_test(void) {
         return EXIT_FAILURE;
     }
 
-    if (run_compare_all(sample, 5, 2, 3, 1, cmp) != 0) {
+    SimTimeline timelines[5] = {0};
+    if (run_compare_all(sample, 5, 2, 3, 1, cmp, timelines) != 0) {
         fprintf(stderr, "Simulation failed.\n");
         free(cmp);
         return EXIT_FAILURE;
     }
 
+    const int expected_makespans[] = {15, 17, 18, 17, 15};
+    int ok = 1;
     for (int a = 0; a < cmp->count; a++) {
         const SimResult *r = &cmp->results[a];
+        if (r->makespan != expected_makespans[a] || r->total_busy_time != 28 ||
+            timelines[a].num_snapshots != r->makespan) {
+            fprintf(stderr, "Verification failed for %s.\n", algorithm_to_string(r->config.algorithm));
+            ok = 0;
+        }
         printf("[%d/5] Algorithm: %s%s\n", a + 1, algorithm_to_string(r->config.algorithm),
                (r->config.algorithm == ALG_PRIORITY)
                    ? (r->config.priority_preemptive ? " (Preemptive)" : " (Non-Preemptive)")
@@ -666,10 +701,11 @@ int run_builtin_cli_test(void) {
                    (c + 1 < r->config.num_cores) ? " | " : "\n");
         }
         printf("  Gantt     -> ");
-        for (int s = 0; s < r->num_segments; s++) {
-            const GanttSegment *seg = &r->segments[s];
+        for (int s = 0; s < timelines[a].num_segments; s++) {
+            const GanttSegment *seg = &timelines[a].segments[s];
             printf("C%d:%s[%d-%d] ", seg->core, seg->pid, seg->start, seg->end);
         }
+        free_sim_timeline(&timelines[a]);
         printf("\n\n");
     }
 
@@ -683,7 +719,11 @@ int run_builtin_cli_test(void) {
                r->avg_turnaround, r->avg_waiting, r->avg_response,
                r->cpu_utilization, r->throughput, r->context_switches);
     }
-    printf("\nAll 5 multi-core algorithms verified successfully.\n");
     free(cmp);
-    return EXIT_SUCCESS;
+    if (!verify_long_timeline()) {
+        fprintf(stderr, "Long Round Robin timeline verification failed.\n");
+        ok = 0;
+    }
+    if (ok) printf("\nAll 5 multi-core algorithms and the long Round Robin timeline verified successfully.\n");
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

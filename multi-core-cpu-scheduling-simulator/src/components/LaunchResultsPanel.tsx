@@ -112,12 +112,15 @@ export function LaunchResultsPanel({
     statsRef.current = null;
     setStats(null);
     setStatsError(null);
-  }, [latestPid]);
+  }, [latest]);
 
   // Poll real numbers from the agent once a second while connected and visible.
   useEffect(() => {
     if (!connected) {
       setLiveCores(null);
+      setStats(null);
+      statsRef.current = null;
+      setStatsError(null);
       return;
     }
     let cancelled = false;
@@ -126,27 +129,37 @@ export function LaunchResultsPanel({
     const tick = async () => {
       if (busy || document.hidden) return;
       busy = true;
+      let message: string | null = null;
       try {
+        let usage: number[] | null = null;
         if (latestPid && latestHasNewAgent && statsRef.current?.running !== false) {
-          const data = await requestAgent<LaunchStats>(
-            `/api/launch/stats?pid=${latestPid}`, { signal: controller.signal }, 2000,
-          );
-          if (cancelled) return;
-          statsRef.current = data;
-          setStats(data);
-          setStatsError(null);
-          if (data.cores) setLiveCores(data.cores);
-        } else {
-          const data = await requestAgent<CoreUsageResponse>('/api/cores', { signal: controller.signal }, 2000);
-          if (cancelled) return;
-          if (data.cores) setLiveCores(data.cores);
+          try {
+            const data = await requestAgent<LaunchStats>(
+              `/api/launch/stats?pid=${latestPid}`, { signal: controller.signal }, 2000,
+            );
+            if (cancelled) return;
+            statsRef.current = data;
+            setStats(data);
+            usage = data.cores;
+          } catch (error) {
+            if (cancelled) return;
+            statsRef.current = null;
+            setStats(null);
+            message = error instanceof Error && !['AbortError', 'TypeError'].includes(error.name)
+              ? error.message : 'Process statistics are temporarily unavailable.';
+          }
         }
-      } catch (err) {
+        if (!usage) {
+          const data = await requestAgent<CoreUsageResponse>('/api/cores', { signal: controller.signal }, 2000);
+          usage = data.cores;
+        }
         if (cancelled) return;
-        const message = err instanceof Error && err.name !== 'AbortError' && err.name !== 'TypeError'
-          ? err.message : null;
-        // Older agents have no /api/cores or stats endpoint: say so instead of inventing numbers.
-        if (message) setStatsError(message);
+        setLiveCores(usage);
+        setStatsError(message);
+      } catch {
+        if (cancelled) return;
+        setLiveCores(null);
+        setStatsError(message ?? 'Per-core readings are temporarily unavailable.');
       } finally {
         busy = false;
       }
@@ -158,7 +171,7 @@ export function LaunchResultsPanel({
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [connected, latestPid, latestHasNewAgent]);
+  }, [connected, latest, latestPid, latestHasNewAgent]);
 
   const downloadCsv = () => {
     const header = ['Time', 'App', 'PID', 'Requested core', 'Actual cores', 'Pinning', 'Opening time (ms)', 'Status'];
@@ -249,11 +262,11 @@ export function LaunchResultsPanel({
 
           {!latestHasNewAgent && (
             <p className="text-xs text-warning" role="status">
-              This Windows agent is an older build, so it only reports the PID. Rebuild it with build.bat (or use the new simulator-windows.zip) to get opening time and core results.
+              Update the Windows app to see opening time and core results.
             </p>
           )}
 
-          {stats && (
+          {connected && stats && (
             <dl className="grid grid-cols-2 md:grid-cols-5 gap-3" data-testid="launch-live-stats">
               {[
                 { label: 'Status', value: stats.running ? `Running · ${formatUptime(stats.uptimeMs)}` : `Exited (code ${stats.exitCode})` },

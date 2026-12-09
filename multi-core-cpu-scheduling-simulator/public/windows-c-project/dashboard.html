@@ -1434,16 +1434,20 @@
 
   /* Run Multi-Core Simulation */
   async function runSimulation() {
+    const runButton = $('runSimBtn');
+    if (runButton.disabled) return;
     if (!processList.length) {
       showToast('Add at least one process first', '#FF453A');
       return;
     }
     stopReplay();
+    runButton.disabled = true;
+    $('playBtn').disabled = true;
     const payload = {
       processes: processList,
       algorithm: $('algSelect').value,
       cores: Math.min(8, Math.max(1, parseInt($('coresInput').value, 10) || 2)),
-      quantum: Math.max(1, parseInt($('quantumInput').value, 10) || 3),
+      quantum: Math.min(50, Math.max(1, parseInt($('quantumInput').value, 10) || 3)),
       priorityMode: $('prioModeSelect').value
     };
     try {
@@ -1455,10 +1459,14 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Simulation failed');
       lastSim = data;
+      playProgress = 0;
       renderSimulation(data);
       showToast(`Simulation complete (${data.algorithm}, ${data.cores} cores)`, '#30D158');
     } catch (err) {
       showToast(err.message || 'Backend unreachable', '#FF453A');
+    } finally {
+      runButton.disabled = false;
+      $('playBtn').disabled = false;
     }
   }
 
@@ -1496,25 +1504,40 @@
     for (let c = 0; c < data.cores; c++) {
       const segs = data.gantt.filter(s => s.core === c);
       html += `<div class="gantt-row"><div class="gantt-core-label">CORE ${c}</div><div class="gantt-track">`;
-      segs.forEach((s, idx) => {
-        const left = (s.start / makespan) * 100;
-        const width = ((s.end - s.start) / makespan) * 100;
-        const bg = s.idle ? '' : `background:${PROC_GRADIENTS[getPidIndex(s.pid)]};`;
-        const title = `Core ${c} · ${s.pid} · [${s.start} → ${s.end}] (${s.end - s.start} ticks)`;
-        html += `<div class="gantt-seg ${s.idle ? 'idle' : ''}" data-start="${s.start}" data-end="${s.end}" data-core="${c}" data-pid="${escapeHtml(s.pid)}" style="left:${left}%;width:${width}%;${bg}animation-delay:${idx * 35}ms" title="${escapeHtml(title)}">${s.idle ? 'IDLE' : escapeHtml(s.pid)}</div>`;
-      });
+      if (segs.length > 160) {
+        const paths = new Map();
+        for (const segment of segs) {
+          const color = segment.idle ? '#455366' : PROC_SOLID[getPidIndex(segment.pid)];
+          const commands = paths.get(color) || [];
+          commands.push(`M${segment.start} 0H${segment.end}V1H${segment.start}Z`);
+          paths.set(color, commands);
+        }
+        html += `<svg viewBox="0 0 ${makespan} 1" preserveAspectRatio="none"
+          style="position:absolute;inset:4px 0;width:100%;height:calc(100% - 8px)"
+          role="img" aria-label="Core ${c} timeline, ${segs.length} segments">`;
+        for (const [color, commands] of paths) {
+          html += `<path fill="${color}" d="${commands.join(' ')}"/>`;
+        }
+        html += '</svg>';
+      } else {
+        segs.forEach((s, idx) => {
+          const left = (s.start / makespan) * 100;
+          const width = ((s.end - s.start) / makespan) * 100;
+          const bg = s.idle ? '' : `background:${PROC_GRADIENTS[getPidIndex(s.pid)]};`;
+          const title = `Core ${c} · ${s.pid} · [${s.start} → ${s.end}] (${s.end - s.start} ticks)`;
+          html += `<div class="gantt-seg ${s.idle ? 'idle' : ''}" data-start="${s.start}" data-end="${s.end}" data-core="${c}" data-pid="${escapeHtml(s.pid)}" style="left:${left}%;width:${width}%;${bg}animation-delay:${idx * 35}ms" title="${escapeHtml(title)}">${s.idle ? 'IDLE' : escapeHtml(s.pid)}</div>`;
+        });
+      }
       html += `</div></div>`;
     }
 
     /* Time Axis */
     const step = makespan <= 20 ? 1 : Math.ceil(makespan / 15);
     html += `<div class="gantt-axis"><div></div><div class="gantt-ticks">`;
-    for (let t = 0; t <= makespan; t += step) {
+    for (let t = 0; t < makespan - step / 2; t += step) {
       html += `<span class="gantt-tick-label" style="left:${(t / makespan) * 100}%">${t}</span>`;
     }
-    if (makespan % step !== 0) {
-      html += `<span class="gantt-tick-label" style="left:100%">${makespan}</span>`;
-    }
+    html += `<span class="gantt-tick-label" style="left:100%">${makespan}</span>`;
     html += `</div></div>`;
     $('ganttContainer').innerHTML = html;
     $('playTickBadge').textContent = `Tick: 0 / ${makespan}`;
@@ -1599,11 +1622,11 @@
     const makespan = lastSim.metrics.makespan;
     if (playProgress >= makespan) playProgress = 0;
     let lastTs = performance.now();
-    const ticksPerSec = Math.max(2.2, Math.min(6, makespan / 5));
+    const ticksPerSec = Math.max(2.2, makespan / 6);
 
     function frame(ts) {
       if (!isPlaying) return;
-      const dt = (ts - lastTs) / 1000;
+      const dt = Math.min(0.25, (ts - lastTs) / 1000);
       lastTs = ts;
       playProgress += dt * ticksPerSec;
       if (playProgress >= makespan) {
@@ -1872,17 +1895,29 @@
   async function pollLaunchResults() {
     if (lr.busy || document.hidden || !$('tab-processes').classList.contains('active')) return;
     lr.busy = true;
+    const latest = lr.history[0];
+    const options = () => ({ cache: 'no-store', signal: AbortSignal.timeout(2000) });
     try {
-      const latest = lr.history[0];
+      let usage = null;
       if (latest && latest.openMs !== undefined && (!lr.stats || lr.stats.running)) {
-        const res = await fetch(`${API_BASE}/api/launch/stats?pid=${latest.pid}`, { cache: 'no-store' });
-        if (res.ok) { lr.stats = await res.json(); if (lr.stats.cores) lr.live = lr.stats.cores; }
-      } else {
-        const res = await fetch(`${API_BASE}/api/cores`, { cache: 'no-store' });
-        if (res.ok) { const d = await res.json(); if (d.cores) lr.live = d.cores; }
+        const res = await fetch(`${API_BASE}/api/launch/stats?pid=${latest.pid}`, options());
+        const stats = res.ok ? await res.json() : null;
+        if (latest !== lr.history[0]) return;
+        lr.stats = stats;
+        usage = stats?.cores;
       }
+      if (!usage) {
+        const res = await fetch(`${API_BASE}/api/cores`, options());
+        usage = res.ok ? (await res.json()).cores : null;
+      }
+      lr.live = usage;
+    } catch {
+      if (latest === lr.history[0]) lr.stats = null;
+      lr.live = null;
+    } finally {
       renderLaunchResults();
-    } catch (_) { /* agent stopped: keep the last real values */ } finally { lr.busy = false; }
+      lr.busy = false;
+    }
   }
   setInterval(pollLaunchResults, 1000);
   $('lrClearBtn').addEventListener('click', () => { lr.history = []; lr.stats = null; renderLaunchResults(); });
@@ -1905,7 +1940,7 @@
     const payload = {
       processes: processList,
       cores: Math.min(8, Math.max(1, parseInt($('coresInput').value, 10) || 2)),
-      quantum: Math.max(1, parseInt($('quantumInput').value, 10) || 3),
+      quantum: Math.min(50, Math.max(1, parseInt($('quantumInput').value, 10) || 3)),
       priorityMode: $('prioModeSelect').value
     };
     try {

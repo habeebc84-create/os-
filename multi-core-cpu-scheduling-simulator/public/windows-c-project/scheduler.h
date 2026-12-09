@@ -3,8 +3,6 @@
 
 #define MAX_PROCS      64
 #define MAX_CORES      8
-#define MAX_SEGMENTS   1024
-#define MAX_SNAPSHOTS  512
 #define PID_MAX_LEN    16
 
 /* Supported CPU Scheduling Algorithms */
@@ -67,23 +65,24 @@ typedef struct {
 /* Per-tick snapshot for live tick-by-tick replay in the dashboard */
 typedef struct {
     int tick;
-    char core_pid[MAX_CORES][PID_MAX_LEN];
+    int core_procs[MAX_CORES]; /* Process indices, or -1 for an idle core */
     int ready_count;
-    char ready_pids[8][PID_MAX_LEN];
+    int ready_procs[MAX_PROCS];
     int completed_count;
 } TickSnapshot;
 
-/* Complete output of a multi-core simulation run */
+typedef struct {
+    int num_segments;
+    GanttSegment *segments;
+    int num_snapshots;
+    TickSnapshot *snapshots;
+} SimTimeline;
+
+/* Scheduling results and report metrics, independent of the animation data */
 typedef struct {
     SimConfig config;
     int num_procs;
     ProcessResult procs[MAX_PROCS];
-
-    int num_segments;
-    GanttSegment segments[MAX_SEGMENTS];
-
-    int num_snapshots;
-    TickSnapshot snapshots[MAX_SNAPSHOTS];
 
     /* Aggregate performance metrics (Module 3 exact formulas) */
     double avg_turnaround;
@@ -111,8 +110,11 @@ const char *algorithm_to_string(SchedulingAlgorithm alg);
 SchedulingAlgorithm string_to_algorithm(const char *name);
 
 /* Core multi-threaded simulation entry points */
-int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *cfg, SimResult *out);
-int run_compare_all(const ProcessInput *inputs, int num_procs, int num_cores, int quantum, int priority_preemptive, CompareResult *out);
+/* Timelines are optional. Pass empty storage and free it after a successful run. */
+int run_simulation(const ProcessInput *inputs, int num_procs, const SimConfig *cfg, SimResult *out, SimTimeline *timeline);
+int run_compare_all(const ProcessInput *inputs, int num_procs, int num_cores, int quantum,
+                    int priority_preemptive, CompareResult *out, SimTimeline timelines[5]);
+void free_sim_timeline(SimTimeline *timeline);
 
 /* Built-in terminal test harness (--test) */
 int run_builtin_cli_test(void);

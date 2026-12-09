@@ -13,7 +13,7 @@ export const GanttTracks = memo(function GanttTracks({ result, colors, colorInde
   result.gantt.forEach((segment) => rows[segment.core]?.push(segment));
   const step = makespan <= 20 ? 1 : Math.ceil(makespan / 15);
   const marks: number[] = [];
-  for (let tick = 0; tick < makespan; tick += step) marks.push(tick);
+  for (let tick = 0; tick < makespan - step / 2; tick += step) marks.push(tick);
   marks.push(makespan);
 
   return (

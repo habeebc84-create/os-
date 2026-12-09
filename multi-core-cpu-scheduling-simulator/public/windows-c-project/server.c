@@ -281,7 +281,7 @@ static int json_parse_processes(const char *body, ProcessInput *out, int max_pro
 }
 
 /* ======================== JSON Serializers ======================== */
-static void serialize_sim_result(StrBuf *sb, const SimResult *r, int include_ticks) {
+static void serialize_sim_result(StrBuf *sb, const SimResult *r, const SimTimeline *timeline) {
     sb_append(sb, "{");
     sb_append(sb, "\"algorithm\":");
     sb_append_json_str(sb, algorithm_to_string(r->config.algorithm));
@@ -307,8 +307,8 @@ static void serialize_sim_result(StrBuf *sb, const SimResult *r, int include_tic
 
     /* Gantt segments */
     sb_append(sb, ",\"gantt\":[");
-    for (int i = 0; i < r->num_segments; i++) {
-        const GanttSegment *s = &r->segments[i];
+    for (int i = 0; timeline && i < timeline->num_segments; i++) {
+        const GanttSegment *s = &timeline->segments[i];
         if (i > 0) sb_append(sb, ",");
         sb_appendf(sb, "{\"core\":%d,\"pid\":", s->core);
         sb_append_json_str(sb, s->pid);
@@ -318,26 +318,24 @@ static void serialize_sim_result(StrBuf *sb, const SimResult *r, int include_tic
     sb_append(sb, "]");
 
     /* Live tick-by-tick snapshots */
-    if (include_ticks) {
-        sb_append(sb, ",\"ticks\":[");
-        for (int i = 0; i < r->num_snapshots; i++) {
-            const TickSnapshot *ts = &r->snapshots[i];
-            if (i > 0) sb_append(sb, ",");
-            sb_appendf(sb, "{\"tick\":%d,\"completed\":%d,\"cores\":[", ts->tick, ts->completed_count);
-            for (int c = 0; c < r->config.num_cores; c++) {
-                if (c > 0) sb_append(sb, ",");
-                sb_append_json_str(sb, ts->core_pid[c]);
-            }
-            sb_append(sb, "],\"readyQueue\":[");
-            int rcap = (ts->ready_count < 8) ? ts->ready_count : 8;
-            for (int k = 0; k < rcap; k++) {
-                if (k > 0) sb_append(sb, ",");
-                sb_append_json_str(sb, ts->ready_pids[k]);
-            }
-            sb_append(sb, "]}");
+    sb_append(sb, ",\"ticks\":[");
+    for (int i = 0; timeline && i < timeline->num_snapshots; i++) {
+        const TickSnapshot *ts = &timeline->snapshots[i];
+        if (i > 0) sb_append(sb, ",");
+        sb_appendf(sb, "{\"tick\":%d,\"completed\":%d,\"cores\":[", ts->tick, ts->completed_count);
+        for (int c = 0; c < r->config.num_cores; c++) {
+            if (c > 0) sb_append(sb, ",");
+            int proc = ts->core_procs[c];
+            sb_append_json_str(sb, proc >= 0 ? r->procs[proc].pid : "IDLE");
         }
-        sb_append(sb, "]");
+        sb_append(sb, "],\"readyQueue\":[");
+        for (int k = 0; k < ts->ready_count; k++) {
+            if (k > 0) sb_append(sb, ",");
+            sb_append_json_str(sb, r->procs[ts->ready_procs[k]].pid);
+        }
+        sb_append(sb, "]}");
     }
+    sb_append(sb, "]");
 
     /* Aggregate performance metrics */
     sb_appendf(sb,
@@ -524,9 +522,10 @@ static void handle_simulate(SOCKET sock, const char *body) {
         return;
     }
 
-    if (run_simulation(procs, n, &cfg, res) != 0) {
+    SimTimeline timeline = {0};
+    if (run_simulation(procs, n, &cfg, res, &timeline) != 0) {
         free(res);
-        send_json_error(sock, 400, "Invalid simulation parameters.");
+        send_json_error(sock, 500, "The Windows agent could not complete the simulation.");
         return;
     }
 
@@ -538,9 +537,10 @@ static void handle_simulate(SOCKET sock, const char *body) {
 
     StrBuf sb;
     sb_init(&sb, 8192);
-    serialize_sim_result(&sb, res, 1);
+    serialize_sim_result(&sb, res, &timeline);
     send_response(sock, 200, "application/json; charset=utf-8", NULL, sb.data, sb.len);
     sb_free(&sb);
+    free_sim_timeline(&timeline);
     free(res);
 }
 
@@ -565,9 +565,9 @@ static void handle_compare(SOCKET sock, const char *body) {
         return;
     }
 
-    if (run_compare_all(procs, n, cores, quantum, prio_preempt, cmp) != 0) {
+    if (run_compare_all(procs, n, cores, quantum, prio_preempt, cmp, NULL) != 0) {
         free(cmp);
-        send_json_error(sock, 400, "Comparison failed.");
+        send_json_error(sock, 500, "The Windows agent could not complete the comparison.");
         return;
     }
 
@@ -591,7 +591,7 @@ static void handle_compare(SOCKET sock, const char *body) {
     sb_append(&sb, "{\"results\":[");
     for (int i = 0; i < cmp->count; i++) {
         if (i > 0) sb_append(&sb, ",");
-        serialize_sim_result(&sb, &cmp->results[i], 0);
+        serialize_sim_result(&sb, &cmp->results[i], NULL);
     }
     sb_append(&sb, "],\"best\":{");
     sb_append(&sb, "\"avgWaiting\":");     sb_append_json_str(&sb, algorithm_to_string(cmp->results[best_wt].config.algorithm));
@@ -807,7 +807,13 @@ static void handle_report_csv(SOCKET sock) {
             {"P1", 0, 8, 3}, {"P2", 1, 4, 1}, {"P3", 2, 9, 4},
             {"P4", 3, 5, 2}, {"P5", 4, 2, 5}
         };
-        run_compare_all(sample, 5, 2, 3, 1, cmp_copy);
+        if (run_compare_all(sample, 5, 2, 3, 1, cmp_copy, NULL) != 0) {
+            sb_free(&sb);
+            free(sim_copy);
+            free(cmp_copy);
+            send_json_error(sock, 500, "Could not generate the sample report.");
+            return;
+        }
         *sim_copy = cmp_copy->results[0];
         has_sim = 1;
         has_cmp = 1;

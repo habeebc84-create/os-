@@ -27,6 +27,7 @@ import {
   clampInt,
   compareAllAlgorithms,
   CompareResponse,
+  hasCompleteAgentTimeline,
   PriorityMode,
   ProcessInput,
   runMultiCoreSimulation,
@@ -284,7 +285,6 @@ export default function App() {
   const [fileContents, setFileContents] = useState<Record<string, string>>({});
   const fileCacheRef = useRef<Record<string, string>>({});
   const codeDialogRef = useRef<HTMLDivElement>(null);
-  const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileReloadNonce, setFileReloadNonce] = useState(0);
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
@@ -483,7 +483,6 @@ export default function App() {
     if (fileCacheRef.current[selectedFile] !== undefined) return;
 
     const controller = new AbortController();
-    setFileLoading(true);
     setFileError(null);
 
     fetchWithTimeout(`/windows-c-project/${selectedFile}`, { signal: controller.signal }, 6000, async (response) => {
@@ -498,17 +497,11 @@ export default function App() {
       .then((text) => {
         if (controller.signal.aborted) return;
         fileCacheRef.current[selectedFile] = text;
-        setFileLoading(false);
         setFileContents((prev) => ({ ...prev, [selectedFile]: text }));
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
           setFileError((err as Error).message || 'Could not load source file.');
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setFileLoading(false);
         }
       });
 
@@ -619,8 +612,7 @@ export default function App() {
             },
             3000
           );
-          if (!Array.isArray(data?.gantt) || !Array.isArray(data?.ticks) || !Array.isArray(data?.processes) ||
-              !Array.isArray(data?.metrics?.coreUtilization)) throw new Error('Invalid Windows simulation result.');
+          if (!hasCompleteAgentTimeline(data, effectiveCores)) throw new Error('Incomplete Windows simulation timeline.');
           setSimResult(data);
           pushToast(`C11 backend simulation complete (${data.algorithm}, ${data.cores} cores)`, 'var(--success)');
           return;
@@ -766,7 +758,7 @@ export default function App() {
     const validation = validateProcessInput(
       {
         pid: newPid,
-        arrival: Number(newArrival),
+        arrival: newArrival === '' ? NaN : Number(newArrival),
         burst: Number(newBurst),
         priority: Number(newPriority),
       },
@@ -930,6 +922,15 @@ export default function App() {
         return (Number(av) - Number(bv)) * procSort.dir;
       });
   }, [liveProcesses, procSearch, procSort]);
+
+  const settingsChanged = simResult.algorithm !== algorithm || simResult.cores !== cores ||
+    simResult.quantum !== quantum || simResult.priorityMode !== priorityMode ||
+    simResult.processes.length !== processes.length ||
+    processes.some((process, index) => {
+      const previous = simResult.processes[index];
+      return process.pid !== previous.pid || process.arrival !== previous.arrival ||
+        process.burst !== previous.burst || process.priority !== previous.priority;
+    });
 
   const activeSnap = useMemo(() => {
     if (playTick === null || !simResult.ticks.length) return null;
@@ -1451,6 +1452,9 @@ export default function App() {
                       {simResult.algorithm === 'Priority' ? ` (${simResult.priorityMode})` : ''} · {simResult.cores}{' '}
                       Cores · Makespan {simResult.metrics.makespan} ticks
                     </p>
+                    {settingsChanged && !isSimulating && (
+                      <p className="mt-1 text-xs text-warning">Showing the last run. Run Simulation to apply the current queue and settings.</p>
+                    )}
                   </div>
                   <div className="text-xs font-bold text-info tabular-nums">
                     {isSimulating ? (
@@ -2145,7 +2149,7 @@ export default function App() {
                 <p className="text-[11px] sm:text-xs text-muted">
                   Compile with:{' '}
                   <code className="text-info break-all">
-                    gcc -std=c11 -O2 -Wall -Wextra server.c scheduler.c monitor.c -o simulator.exe -lws2_32 -lpsapi -ladvapi32
+                    gcc -std=c11 -O2 -Wall -Wextra server.c scheduler.c monitor.c -o simulator.exe -lws2_32 -lpsapi -ladvapi32 -lshell32
                   </code>
                 </p>
               </div>
@@ -2195,7 +2199,7 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={fileLoading || !fileContents[selectedFile]}
+                      disabled={!fileContents[selectedFile]}
                       onClick={handleCopySource}
                       className="h-8 px-3 rounded-full bg-neutral-ui/10 hover:bg-neutral-ui/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >
@@ -2229,7 +2233,7 @@ export default function App() {
                   </div>
                 ) : (
                   <pre tabIndex={0} aria-label={`${selectedFile} source code`} className="flex-1 p-4 overflow-auto text-xs font-mono-tabular text-ink leading-relaxed panel-inset">
-                    <code>{fileLoading && !fileContents[selectedFile] ? 'Loading source file...' : fileContents[selectedFile] || ''}</code>
+                    <code>{fileContents[selectedFile] ?? 'Loading source file...'}</code>
                   </pre>
                 )}
               </div>
